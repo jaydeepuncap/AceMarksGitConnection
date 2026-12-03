@@ -356,6 +356,11 @@ export interface CodeIssue {
 export interface DirectEdit {
   path: string;
   updatedAt: string | null;
+  /**
+   * How the file was changed in Shopify since Theme Sync last touched it: edited, added (not in the
+   * app's record) or deleted. Absent when found by comparing with GitHub (always an edit).
+   */
+  kind?: 'edited' | 'added' | 'deleted';
 }
 
 /** Step 3 — automatic checks, run before anything changes. */

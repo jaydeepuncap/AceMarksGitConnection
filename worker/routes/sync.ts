@@ -56,6 +56,7 @@ import { rateLimit } from '../middleware/error-handler';
 import { dispatchSync, STALE_RUN_MS } from '../sync/dispatch';
 import { buildSyncPreview } from '../sync/planner';
 import { restoreBackup } from '../sync/restore';
+import { recordTouchedFiles } from '../sync/fingerprints';
 import { rewriteThemeSyncMarker } from '../sync/theme-state';
 import { previewDownloadBudget, subrequestBudget } from '../lib/limits';
 
@@ -391,6 +392,12 @@ export const syncRoutes = new Hono<AppEnv>()
       restoredFiles: count,
       restoredBy: userId,
     });
+    // The restored files are Theme Sync's own work, not edits made in Shopify.
+    const restoredPaths = (await listSyncOperations(db, shop.id, id)).filter((op) => op.status === 'succeeded').map((op) => op.path);
+    await recordTouchedFiles(
+      { db, admin, logger: c.get('logger') },
+      { shopId: shop.id, themeId: run.themeId, paths: restoredPaths, syncId: id },
+    );
     // A completed sync had moved the theme to its commit: move it back to the commit before it.
     if (run.status === 'succeeded' && run.branch) {
       const baseSha = typeof options.baseSha === 'string' ? options.baseSha : null;

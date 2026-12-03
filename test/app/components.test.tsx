@@ -324,3 +324,13 @@ describe('Review before a full sync', () => {
     await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
   });
 });
+
+describe('directEditText', () => {
+  it('says how a file was changed in Shopify', async () => {
+    const { directEditText } = await import('../../app/components/ConfirmSyncModal');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: null, kind: 'deleted' })).toBe('was deleted in Shopify');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: null, kind: 'added' })).toBe('was added in Shopify');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: null })).toBe('was changed in Shopify');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: '2026-12-03T10:00:00Z', kind: 'edited' })).toMatch(/^was edited on /);
+  });
+});

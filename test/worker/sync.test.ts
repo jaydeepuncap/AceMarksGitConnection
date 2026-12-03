@@ -414,9 +414,7 @@ describe('sync workflow', () => {
       // (The test world serves no blobs for the direct-edit check: keep the preview from downloading.)
       (t.env as { SUBREQUEST_BUDGET?: string }).SUBREQUEST_BUDGET = '20';
       const { body: second } = await preview({ commitSha: SHA_D });
-      // Nothing could be compared with this budget, so replacing the files needs the explicit OK.
-      expect(second.data.checks.directEdits.status).toBe('warning');
-      await api('POST', '/api/sync', { syncId: second.data.syncId, confirm: true, acceptDirectEdits: true });
+      await api('POST', '/api/sync', { syncId: second.data.syncId, confirm: true });
       await drainQueue();
 
       const blocked = await api('POST', `/api/sync/history/${first.data.syncId}/restore`, {});

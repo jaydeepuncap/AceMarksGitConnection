@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { FieldEvent, SyncPlanOperation, SyncPreview } from '../lib/types';
+import type { DirectEdit, FieldEvent, SyncPlanOperation, SyncPreview } from '../lib/types';
 import { syncTypeLabel, type Tone } from '../lib/format';
 import {
   Badge,
@@ -55,6 +55,14 @@ function actionBadge(op: SyncPlanOperation): { label: string; tone: Tone } {
 }
 
 const MODAL_ID = 'confirm-sync-modal';
+
+/** "was edited on 3 Dec 2026, 10:00" / "was added in Shopify" / "was deleted in Shopify". */
+export function directEditText(edit: DirectEdit): string {
+  const when = edit.updatedAt ? ` on ${new Date(edit.updatedAt).toLocaleString()}` : '';
+  if (edit.kind === 'deleted') return 'was deleted in Shopify';
+  if (edit.kind === 'added') return `was added in Shopify${when}`;
+  return edit.updatedAt ? `was edited${when}` : 'was changed in Shopify';
+}
 
 /**
  * Modal showing the previewed plan. Nothing is written until the user
@@ -179,9 +187,7 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
               }
             >
               {preview.checks.directEdits.files.map((f) => (
-                <Paragraph key={f.path}>
-                  {`${f.path}${f.updatedAt ? ` was edited on ${new Date(f.updatedAt).toLocaleString()}` : ' was changed in Shopify'}.`}
-                </Paragraph>
+                <Paragraph key={f.path}>{`${f.path} ${directEditText(f)}.`}</Paragraph>
               ))}
               {notChecked > 0 && (
                 <Paragraph>

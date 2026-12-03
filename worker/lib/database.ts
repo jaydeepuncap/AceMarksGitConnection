@@ -16,6 +16,7 @@ import {
   syncHistory,
   syncOperations,
   themeBranchSync,
+  themeFileFingerprints,
   themeMappings,
   type AppSettingsRow,
   type ThemeBranchSyncRow,
@@ -129,6 +130,7 @@ const SHOP_CHILD_TABLES = [
   syncOperations,
   themeBranchSync,
   themeMappings,
+  themeFileFingerprints,
 ] as const;
 
 /**

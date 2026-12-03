@@ -214,6 +214,12 @@ describe('updating a theme, step by step', () => {
     await sync(C4, { strategy: 'full_snapshot' });
     w.theme.set('sections/cart.liquid', { value: '<accessibility fix made in shopify>', updatedAt: '2026-10-12T09:00:00Z' });
 
+    // With the app's fingerprint record the edit is found exactly.
+    const exact = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C4, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
+    expect(exact.checks.directEdits).toMatchObject({ status: 'warning', files: [{ path: 'sections/cart.liquid', kind: 'edited' }], notChecked: { count: 0 } });
+
+    // A theme without a record yet (synced before it existed) is compared with GitHub within the request budget.
+    await t.env.DB.prepare('DELETE FROM theme_file_fingerprints').run();
     const preview = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C4, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
     // 34 files exist in the theme; the default budget compares 22 (25 downloads minus 3 for the code check).
     expect(preview.checks.directEdits.status).toBe('warning');
@@ -232,6 +238,86 @@ describe('updating a theme, step by step', () => {
     await sync(C1, { strategy: 'commit_changes' });
     const preview = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C1, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
     expect(preview.checks.directEdits).toMatchObject({ status: 'passed', files: [], notChecked: { count: 0, paths: [] } });
+  });
+
+  describe('fingerprint record (every file, every sync type)', () => {
+    const tightBudget = () => {
+      // No downloads at all: the record needs none.
+      (t.env as { SUBREQUEST_BUDGET?: string }).SUBREQUEST_BUDGET = '20';
+    };
+    const fullSyncPreview = async (sha: string, extra: Record<string, unknown> = {}) =>
+      (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: sha, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot', ...extra })).body.data;
+
+    it('Full sync finds a section edited in Shopify without downloading anything', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      w.theme.set('sections/cart.liquid', { value: '<accessibility fix>', updatedAt: '2026-10-12T09:00:00Z' });
+      tightBudget();
+      const preview = await fullSyncPreview(C1);
+      expect(preview.checks.directEdits).toMatchObject({
+        status: 'warning',
+        files: [{ path: 'sections/cart.liquid', kind: 'edited', updatedAt: '2026-10-12T09:00:00Z' }],
+        notChecked: { count: 0 },
+      });
+      expect((await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true })).body.error.code).toBe('DIRECT_EDITS_FOUND');
+    });
+
+    it('an edit to a file an unrelated sync did not touch keeps showing', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      w.theme.set('assets/cart.css', { value: '.cart{outline:2px solid}', updatedAt: '2026-10-12T09:00:00Z' });
+      await sync(C2, { strategy: 'commit_changes' }); // only adds snippets/size-chart.liquid
+      const preview = await fullSyncPreview(C2);
+      expect(preview.checks.directEdits.files).toEqual([{ path: 'assets/cart.css', kind: 'edited', updatedAt: '2026-10-12T09:00:00Z' }]);
+    });
+
+    it('flags files deleted in Shopify and files added in Shopify that a sync would remove', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      w.theme.delete('snippets/old-cart.liquid');
+      w.theme.set('snippets/patrol-fix.liquid', { value: '<span class="visually-hidden"></span>', updatedAt: '2026-10-12T09:00:00Z' });
+      const preview = await fullSyncPreview(C1, { allowDeletes: true });
+      expect(preview.checks.directEdits.files).toEqual([
+        { path: 'snippets/old-cart.liquid', kind: 'deleted', updatedAt: null },
+        { path: 'snippets/patrol-fix.liquid', kind: 'added', updatedAt: '2026-10-12T09:00:00Z' },
+      ]);
+    });
+
+    it('files Theme Sync wrote or put back with Undo are not reported as edited', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { preview: second } = await sync(C3, { strategy: 'since_last_sync', allowDeletes: true });
+      expect((await fullSyncPreview(C3)).checks.directEdits).toMatchObject({ status: 'passed', files: [] });
+
+      let status = 202;
+      for (let i = 0; i < 10 && status === 202; i++) status = (await api('POST', `/api/sync/history/${second.syncId}/restore`, {})).status;
+      expect(status).toBe(200);
+      expect((await fullSyncPreview(C1)).checks.directEdits).toMatchObject({ status: 'passed', files: [] });
+    });
+
+    it('a new record leaves out files changed in Shopify after the last sync', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      // The theme loses its record (e.g. it was synced before this version of the app).
+      await t.env.DB.prepare('DELETE FROM theme_file_fingerprints').run();
+      w.theme.set('assets/cart.css', { value: '.cart{outline:2px solid}', updatedAt: '2099-01-01T00:00:00Z' });
+      await sync(C2, { strategy: 'commit_changes' }); // starts a new record; it does not touch assets/cart.css
+      const preview = await fullSyncPreview(C2);
+      expect(preview.checks.directEdits.files).toEqual([{ path: 'assets/cart.css', kind: 'added', updatedAt: '2099-01-01T00:00:00Z' }]);
+    });
+
+    it('when the record cannot be updated it is dropped, so the app falls back to comparing with GitHub', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { getFingerprints, recordTouchedFiles } = await import('../../worker/sync/fingerprints');
+      const { getDb } = await import('../../worker/lib/database');
+      const db = getDb(t.env.DB);
+      const shopId = ((await t.env.DB.prepare('SELECT id FROM shops').first()) as { id: string }).id;
+      expect(await getFingerprints(db, shopId, THEME_DEV.id)).not.toBeNull();
+      const failing = { request: async () => { throw new Error('Shopify unavailable'); } } as never;
+      await recordTouchedFiles({ db, admin: failing, logger: createLogger('error') }, { shopId, themeId: THEME_DEV.id, paths: ['sections/cart.liquid'] });
+      expect(await getFingerprints(db, shopId, THEME_DEV.id)).toBeNull();
+    });
   });
 
   it('blocks code errors before they reach Shopify', async () => {

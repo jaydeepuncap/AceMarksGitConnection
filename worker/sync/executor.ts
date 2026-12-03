@@ -26,6 +26,7 @@ import {
   getDb,
   getSyncRun,
   listPendingOperations,
+  listSyncOperations,
   transitionSyncRun,
   updateOperations,
   type Database,
@@ -46,6 +47,7 @@ import {
 } from '../lib/shopify-graphql';
 import { THEME_SYNC_MARKER_PATH } from '../../shared/theme-paths';
 import { checkThemeFile } from './code-check';
+import { recordTouchedFiles } from './fingerprints';
 import { buildThemeSyncMarker, fetchThemeSyncMarker, type ThemeSyncMarker } from './theme-state';
 import { splitRepository } from '../lib/validators';
 import { IGNORED_REASON, MAX_FILE_BYTES, md5Matches } from './planner';
@@ -54,6 +56,8 @@ import type { SyncHistoryRow, SyncOperationRow } from '../../drizzle/schema';
 import { filesPerStep, subrequestBudget } from '../lib/limits';
 
 const MAX_OPERATION_ATTEMPTS = 3;
+/** Skip reason of files that already had the commit's content (Theme Sync confirmed them). */
+export const IDENTICAL_REASON = 'Already identical in the theme';
 const MAX_UPSERT_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 export interface ChunkResult {
@@ -244,7 +248,7 @@ async function processUpserts(
       if (identical.length > 0) {
         await updateOperations(db, shopId, identical.map((b) => b.op.id), {
           status: 'skipped',
-          skipReason: 'Already identical in the theme',
+          skipReason: IDENTICAL_REASON,
           error: null,
           incrementAttempts: true,
         });
@@ -534,11 +538,29 @@ export async function processSyncChunk(
     // Permission / auth problems apply to every remaining file: stop the run.
     await failRun(db, shopId, syncId, err instanceof ApiError ? err.code : 'INTERNAL_ERROR', errorMessage(err));
     logger.error('sync.run_failed', { error: errorMessage(err) });
+    // Files written before the failure are Theme Sync's own version, not edits made in Shopify.
+    await recordRunFingerprints(db, admin, run, logger);
     return { done: true };
   }
 
   const status = await finalizeIfComplete(db, shopId, syncId);
   if (status) logger.info('sync.completed', { status });
   if (status === 'succeeded') await recordLastSynced(db, admin, run, logger);
+  if (status) await recordRunFingerprints(db, admin, run, logger);
   return { done: status !== null };
+}
+
+/**
+ * After a run ends (any result): the fingerprint record takes Shopify's checksum of every file this
+ * run wrote, deleted or found identical, so they do not show as edited in Shopify. Never fails the run.
+ */
+async function recordRunFingerprints(db: Database, admin: ShopifyGraphqlClient, run: SyncHistoryRow, logger: Logger): Promise<void> {
+  try {
+    const ops = await listSyncOperations(db, run.shopId, run.id);
+    const paths = ops.filter((op) => op.status === 'succeeded' || op.skipReason === IDENTICAL_REASON).map((op) => op.path);
+    if (paths.length === 0) return;
+    await recordTouchedFiles({ db, admin, logger }, { shopId: run.shopId, themeId: run.themeId, paths, syncId: run.id });
+  } catch (err) {
+    logger.warn('sync.fingerprints_failed', { error: errorMessage(err) });
+  }
 }

@@ -51,6 +51,7 @@ import {
 import { bytesToBase64, gitBlobSha } from '../lib/crypto';
 import { md5 } from '../lib/md5';
 import { checkThemeFile, isCheckedFile } from './code-check';
+import { compareWithRecord, getFingerprints, type FingerprintRecord } from './fingerprints';
 
 export const PREVIEW_TTL_MS = 30 * 60 * 1000;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -323,7 +324,25 @@ async function detectDirectEdits(
   baseFiles: Map<string, TreeFile> | null,
   ops: PlannedOp[],
   existing: Map<string, ThemeFileInfo>,
+  record: FingerprintRecord | null,
 ): Promise<SyncChecks['directEdits']> {
+  if (record) {
+    // Every file the sync writes or removes is compared with the app's record: no downloads, no limit.
+    const { changes, notChecked } = compareWithRecord(
+      record.files,
+      existing,
+      ops.filter((op) => op.action !== 'skip').map((op) => op.path),
+    );
+    return {
+      status: changes.length > 0 || notChecked.length > 0 ? 'warning' : 'passed',
+      files: changes,
+      note:
+        notChecked.length > 0
+          ? `${notChecked.length} file(s) could not be checked for edits made in Shopify, so they may hold such edits.`
+          : null,
+      notChecked: { count: notChecked.length, paths: notChecked.slice(0, MAX_NOT_CHECKED_PATHS) },
+    };
+  }
   if (!baseFiles) {
     return { status: 'skipped', files: [], note: 'This theme has no last synced commit on this branch yet, so there is nothing to compare with.' };
   }
@@ -685,9 +704,10 @@ export async function buildSyncPreview(
   }
 
   // 4. Automatic checks (step 3) — before anything changes.
+  const record = await getFingerprints(db, input.shopId, theme.id);
   const [code, directEdits] = await Promise.all([
     runCodeCheck(github, input, ops),
-    detectDirectEdits(github, input, baseFiles, ops, existing),
+    detectDirectEdits(github, input, baseFiles, ops, existing, record),
   ]);
   if (code.filesDeferred > 0) warnings.push(`${code.filesDeferred} more file(s) are checked for code errors as they are applied.`);
   const checks: SyncChecks = { code, directEdits };
