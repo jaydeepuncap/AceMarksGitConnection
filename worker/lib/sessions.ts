@@ -29,6 +29,7 @@ import {
 import { fetchWithRetry } from './http';
 import type { Logger } from './logger';
 import { ApiError } from './response';
+import { getShopifyShopId, ShopifyGraphqlClient } from './shopify-graphql';
 
 /** Refresh this long before expiry to avoid using a token that expires mid-request. */
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
@@ -179,14 +180,35 @@ async function toTokenWrite(env: Env, shopDomain: string, token: AccessTokenResp
   };
 }
 
-/** Persists tokens from token exchange or OAuth (install / reinstall). */
+/**
+ * Persists tokens from token exchange or OAuth (install / reinstall). With `shopifyShopId` the shop is
+ * stored under Shopify's shop ID (see lookupShopifyShopId).
+ */
 export async function storeOfflineToken(
   env: Env,
   db: Database,
   shopDomain: string,
   token: AccessTokenResponse,
+  opts: { shopifyShopId?: string | null } = {},
 ): Promise<Shop> {
-  return upsertInstalledShop(db, shopDomain, await toTokenWrite(env, shopDomain, token));
+  return upsertInstalledShop(db, shopDomain, await toTokenWrite(env, shopDomain, token), opts.shopifyShopId ?? null);
+}
+
+/** Shopify's numeric shop ID, read with a fresh access token; null when Shopify cannot be asked now. */
+export async function lookupShopifyShopId(
+  env: Env,
+  shopDomain: string,
+  accessToken: string,
+  logger: Logger,
+  fetchImpl?: typeof fetch,
+): Promise<string | null> {
+  try {
+    const client = new ShopifyGraphqlClient({ shopDomain, accessToken, apiVersion: env.SHOPIFY_API_VERSION, logger, fetchImpl });
+    return await getShopifyShopId(client);
+  } catch (err) {
+    logger.warn('shopify.shop_id_lookup_failed', { error: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
 }
 
 export function hasUsableToken(shop: Shop, now = Date.now()): boolean {

@@ -41,7 +41,10 @@ export type ShopStatus = (typeof SHOP_STATUSES)[number];
 export const shops = sqliteTable(
   'shops',
   {
+    /** Shopify's numeric shop ID (e.g. "68765432101"); a generated UUID only until it is known. */
     id: id(),
+    /** The generated ID the shop had before it got its Shopify ID (KV backups may still use it). */
+    legacyId: text('legacy_id'),
     /** Canonical `{handle}.myshopify.com` domain, lowercase. */
     shopDomain: text('shop_domain').notNull(),
     status: text('status', { enum: SHOP_STATUSES }).notNull().default('installed'),

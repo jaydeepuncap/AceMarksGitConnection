@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../../worker/index';
-import { findShopByDomain, getDb } from '../../worker/lib/database';
+import { createMapping, findShopByDomain, getDb, listActiveMappings, upsertSettings } from '../../worker/lib/database';
+import { storeOfflineToken } from '../../worker/lib/sessions';
 import { verifySessionToken } from '../../worker/middleware/shopify-session-token';
 import { createTestEnv, sessionToken, TEST_API_KEY, TEST_API_SECRET, type TestContext } from '../helpers/env';
 import { installFetchMock, json } from '../helpers/fetch-mock';
@@ -134,7 +135,58 @@ describe('requireShopifySession middleware', () => {
     const refresh = mock.calls.find((c) => new URLSearchParams(c.body ?? '').get('grant_type') === 'refresh_token');
     expect(refresh).toBeDefined();
     expect(new URLSearchParams(refresh!.body!).get('refresh_token')).toBe('shprt_one');
-    const graphql = mock.calls.find((c) => c.url.includes('/graphql.json'));
+    // (The first Admin API call reads the shop's Shopify ID with the new token; the themes call comes later.)
+    const graphql = mock.calls.find((c) => c.url.includes('/graphql.json') && !/AceShopId/.test(c.body ?? ''));
     expect(graphql?.headers.get('X-Shopify-Access-Token')).toBe('shpat_second');
+  });
+
+  describe("Shopify's shop ID as the shop's ID", () => {
+    const shopIdHandler = (req: { url: string; body: string | null }) =>
+      req.url.includes('/graphql.json') && /AceShopId/.test(req.body ?? '')
+        ? json({ data: { shop: { id: 'gid://shopify/Shop/68765432101' } } })
+        : undefined;
+
+    it('stores a newly installed shop under its Shopify shop ID', async () => {
+      const mock = installFetchMock();
+      mock.on((req) =>
+        req.url.endsWith('/admin/oauth/access_token') ? json({ access_token: 'shpat_new', scope: 'read_themes' }) : undefined,
+      );
+      mock.on(shopIdHandler);
+      expect((await get('/api/settings', await sessionToken(SHOP))).status).toBe(200);
+      const shop = await findShopByDomain(getDb(t.env.DB), SHOP);
+      expect(shop?.id).toBe('68765432101');
+      expect(shop?.legacyId).toBeNull();
+    });
+
+    it('moves a shop stored under a generated ID, and everything that belongs to it, on its next request', async () => {
+      const db = getDb(t.env.DB);
+      // A shop from before: generated ID, with settings, a GitHub connection and a mapping.
+      const old = await storeOfflineToken(t.env, db, SHOP, { access_token: 'shpat_old', scope: 'read_themes,write_themes' });
+      expect(old.id).toMatch(/^[0-9a-f-]{36}$/);
+      await upsertSettings(db, old.id, { defaultRepository: 'acme/theme', githubAccount: 'octocat' });
+      await createMapping(db, old.id, { repository: 'acme/theme', branch: 'main', themeId: 'gid://shopify/OnlineStoreTheme/1', themeName: 'Dawn', createdBy: null });
+
+      const mock = installFetchMock();
+      mock.on(shopIdHandler);
+      const res = await get('/api/settings', await sessionToken(SHOP));
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { data: { settings: { defaultRepository: string } } }).data.settings.defaultRepository).toBe('acme/theme');
+
+      const moved = await findShopByDomain(db, SHOP);
+      expect(moved).toMatchObject({ id: '68765432101', legacyId: old.id, shopDomain: SHOP });
+      expect(await listActiveMappings(db, '68765432101')).toHaveLength(1);
+      expect(await listActiveMappings(db, old.id)).toHaveLength(0);
+      // Only one shop row remains.
+      expect((t.sqlite.prepare('SELECT count(*) AS n FROM shops').get() as { n: number }).n).toBe(1);
+    });
+
+    it('keeps working under the generated ID when Shopify cannot be asked', async () => {
+      const db = getDb(t.env.DB);
+      const old = await storeOfflineToken(t.env, db, SHOP, { access_token: 'shpat_old', scope: 'read_themes' });
+      const mock = installFetchMock();
+      mock.on((req) => (req.url.includes('/graphql.json') ? json({ errors: [{ message: 'boom' }] }, { status: 500 }) : undefined));
+      expect((await get('/api/settings', await sessionToken(SHOP))).status).toBe(200);
+      expect((await findShopByDomain(db, SHOP))?.id).toBe(old.id);
+    }, 15000);
   });
 });

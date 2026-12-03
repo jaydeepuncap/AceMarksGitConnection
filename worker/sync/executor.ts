@@ -136,18 +136,42 @@ export const BACKUP_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const backupKey = (shopId: string, syncId: string, path: string) => `backup:${shopId}:${syncId}:${path}`;
 
 /**
+ * The backup of a file for a sync. A shop that moved to Shopify's shop ID keeps backups made before the
+ * move under its previous ID (`legacyShopId`); those hold the true "before" content, so they win.
+ */
+export async function readBackup(
+  kv: KVNamespace,
+  shop: { shopId: string; legacyShopId?: string | null },
+  syncId: string,
+  path: string,
+): Promise<string | null> {
+  if (shop.legacyShopId) {
+    const legacy = await kv.get(backupKey(shop.legacyShopId, syncId, path));
+    if (legacy !== null) return legacy;
+  }
+  return kv.get(backupKey(shop.shopId, syncId, path));
+}
+
+/**
  * Saves the theme's current version of `paths` before they change (or records
  * that a file did not exist). A retry never overwrites an existing backup, so
  * the backup always holds the theme as it was before this sync.
  */
 async function backupFiles(
-  ctx: { db: Database; shopId: string; admin: ShopifyGraphqlClient; kv: KVNamespace; fetchImpl?: typeof fetch },
+  ctx: {
+    db: Database;
+    shopId: string;
+    legacyShopId?: string | null;
+    admin: ShopifyGraphqlClient;
+    kv: KVNamespace;
+    fetchImpl?: typeof fetch;
+  },
   run: { id: string; themeId: string },
   paths: string[],
 ): Promise<void> {
   const missing: string[] = [];
   for (const path of paths) {
-    if ((await ctx.kv.get(backupKey(ctx.shopId, run.id, path))) === null) missing.push(path);
+    if ((await readBackup(ctx.kv, ctx, run.id, path)) === null) missing.push(path);
   }
   if (missing.length === 0) return;
   const bodies = await getThemeFileBodies(ctx.admin, run.themeId, missing, ctx.fetchImpl);
@@ -161,7 +185,16 @@ async function backupFiles(
 }
 
 async function processUpserts(
-  ctx: { db: Database; shopId: string; github: GitHubClient; admin: ShopifyGraphqlClient; logger: Logger; kv: KVNamespace; fetchImpl?: typeof fetch },
+  ctx: {
+    db: Database;
+    shopId: string;
+    legacyShopId?: string | null;
+    github: GitHubClient;
+    admin: ShopifyGraphqlClient;
+    logger: Logger;
+    kv: KVNamespace;
+    fetchImpl?: typeof fetch;
+  },
   run: { id: string; repository: string; commitSha: string; themeId: string },
   ops: SyncOperationRow[],
 ): Promise<void> {
@@ -449,7 +482,16 @@ export async function processSyncChunk(
     return { done: true };
   }
 
-  const ctx = { db, shopId, github, admin, logger, kv: env.KV, fetchImpl: options.fetchImpl };
+  const ctx = {
+    db,
+    shopId,
+    legacyShopId: shop.legacyId,
+    github,
+    admin,
+    logger,
+    kv: env.KV,
+    fetchImpl: options.fetchImpl,
+  };
   const ignorePatterns = (await getSettings(db, shopId)).syncPreferences.ignorePatterns;
   // Cloudflare limits the requests of one invocation: write at most this many files now and let the
   // next step (queue message, or the next status poll) continue.

@@ -345,7 +345,7 @@ export const syncRoutes = new Hono<AppEnv>()
     const admin = await adminClient(c);
     let result;
     try {
-      result = await restoreBackup({ db, admin, kv: c.env.KV, logger: c.get('logger') }, claimed, {
+      result = await restoreBackup({ db, admin, kv: c.env.KV, logger: c.get('logger'), legacyShopId: shop.legacyId }, claimed, {
         start,
         maxFiles: Math.max(5, subrequestBudget(c.env) - 15),
       });

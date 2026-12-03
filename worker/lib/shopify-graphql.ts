@@ -272,6 +272,15 @@ export async function listThemes(client: ShopifyGraphqlClient): Promise<ShopifyT
 }
 
 /** Fetches one theme of the authenticated shop; null if it does not exist in this shop. */
+/** Shopify's numeric ID of the shop ("gid://shopify/Shop/68765432101" → "68765432101"). */
+export async function getShopifyShopId(client: ShopifyGraphqlClient): Promise<string> {
+  const data = await client.request<{ shop: { id: string } }>(`#graphql
+    query AceShopId { shop { id } }`);
+  const id = data.shop.id.split('/').pop() ?? '';
+  if (!/^\d+$/.test(id)) throw new ApiError(502, 'SHOPIFY_ERROR', 'Shopify returned an unexpected shop ID');
+  return id;
+}
+
 export async function getTheme(client: ShopifyGraphqlClient, themeId: string): Promise<ShopifyTheme | null> {
   const data = await client.request<{ theme: RawTheme | null }>(THEME_QUERY, { id: themeId });
   return data.theme ? toTheme(data.theme) : null;

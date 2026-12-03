@@ -22,10 +22,13 @@
 import type { MiddlewareHandler } from 'hono';
 import { errors as joseErrors, jwtVerify, type JWTPayload } from 'jose';
 import type { AppEnv, Env } from '../env';
-import { findShopByDomain, getDb, recordSession } from '../lib/database';
+import type { Shop } from '../../drizzle/schema';
+import { createAdminClientForShop } from '../lib/clients';
+import { adoptShopifyShopId, findShopByDomain, getDb, isShopifyShopId, recordSession, type Database } from '../lib/database';
 import type { Logger } from '../lib/logger';
 import { ApiError } from '../lib/response';
-import { exchangeSessionToken, hasUsableToken, storeOfflineToken } from '../lib/sessions';
+import { exchangeSessionToken, hasUsableToken, lookupShopifyShopId, storeOfflineToken } from '../lib/sessions';
+import { getShopifyShopId } from '../lib/shopify-graphql';
 import { normalizeShopDomain } from '../lib/validators';
 
 export interface ShopifySessionClaims extends JWTPayload {
@@ -111,6 +114,23 @@ async function rememberSession(
   }
 }
 
+/** Moves a shop stored under a generated ID to Shopify's shop ID; keeps it as is when Shopify cannot be asked. */
+async function adoptShopifyShopIdOnce(env: Env, db: Database, shop: Shop, logger: Logger): Promise<Shop> {
+  const backoffKey = `shop-id-lookup:${shop.shopDomain}`;
+  try {
+    if (await env.KV.get(backoffKey)) return shop;
+    const admin = await createAdminClientForShop(env, db, shop, logger);
+    const shopifyShopId = await getShopifyShopId(admin);
+    const moved = await adoptShopifyShopId(db, shop, shopifyShopId);
+    logger.info('shop.adopted_shopify_id', { from: shop.id, to: moved.id });
+    return moved;
+  } catch (err) {
+    logger.warn('shop.adopt_shopify_id_failed', { error: err instanceof Error ? err.message : String(err) });
+    await env.KV.put(backoffKey, '1', { expirationTtl: 600 }).catch(() => undefined);
+    return shop;
+  }
+}
+
 export const requireShopifySession = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   const header = c.req.header('Authorization') ?? '';
   const match = /^Bearer\s+([A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)$/.exec(header);
@@ -127,7 +147,12 @@ export const requireShopifySession = (): MiddlewareHandler<AppEnv> => async (c, 
   if (!shop || !hasUsableToken(shop)) {
     logger.info('shopify.token_exchange', { reason: shop ? 'token_unusable' : 'new_shop' });
     const offline = await exchangeSessionToken(c.env, shopDomain, token, logger);
-    shop = await storeOfflineToken(c.env, db, shopDomain, offline);
+    // The shop is stored under Shopify's shop ID (an existing shop is moved over to it).
+    const shopifyShopId = await lookupShopifyShopId(c.env, shopDomain, offline.access_token, logger);
+    shop = await storeOfflineToken(c.env, db, shopDomain, offline, { shopifyShopId });
+  } else if (!isShopifyShopId(shop.id)) {
+    // Installed before shops used Shopify's ID: move it over once (retried at most every 10 minutes).
+    shop = await adoptShopifyShopIdOnce(c.env, db, shop, logger);
   }
 
   c.set('auth', {

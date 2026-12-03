@@ -22,7 +22,7 @@ import { cacheKeys } from '../lib/cache';
 import { randomToken, timingSafeEqual } from '../lib/crypto';
 import { getDb } from '../lib/database';
 import { ApiError } from '../lib/response';
-import { exchangeAuthorizationCode, storeOfflineToken } from '../lib/sessions';
+import { exchangeAuthorizationCode, lookupShopifyShopId, storeOfflineToken } from '../lib/sessions';
 import { normalizeShopDomain } from '../lib/validators';
 import { requireSignedShopifyQuery, verifyQueryHmac } from '../middleware/shopify-oauth';
 
@@ -116,7 +116,9 @@ export const oauthRoutes = new Hono<AppEnv>()
     if (!/^[A-Za-z0-9_-]{1,512}$/.test(code)) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid authorization code');
 
     const token = await exchangeAuthorizationCode(c.env, shop, code, logger);
-    await storeOfflineToken(c.env, getDb(c.env.DB), shop, token);
+    // The shop is stored under Shopify's shop ID.
+    const shopifyShopId = await lookupShopifyShopId(c.env, shop, token.access_token, logger);
+    await storeOfflineToken(c.env, getDb(c.env.DB), shop, token, { shopifyShopId });
     logger.info('shopify.oauth_completed', { scopes: token.scope });
 
     const adminHost = decodeAdminHost(params.get('host'), shop);
