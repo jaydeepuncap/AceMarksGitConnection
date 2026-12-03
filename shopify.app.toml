@@ -4,9 +4,9 @@
 #
 # Learn more: https://shopify.dev/docs/apps/build/cli-for-apps/app-configuration
 
-client_id = "REPLACE_WITH_SHOPIFY_CLIENT_ID"
+client_id = "a66d62f51ac58cf955d258bbb1eb4ab6"
 name = "Ace Marks Git Connection"
-handle = "ace-marks-git-connection"
+handle = "ace-marks-git-connection-1"
 application_url = "https://ace-marks-git-connection.romi-4b1.workers.dev"
 embedded = true
 
