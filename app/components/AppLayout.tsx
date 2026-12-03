@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { TokenExpiryBanner } from './TokenExpiryBanner';
 import { Page, Stack, Text } from './ui';
 
 export interface PageAction {
@@ -70,6 +71,7 @@ export function AppLayout({
     >
       <Stack gap="base">
         {subtitle && <Text color="subdued">{subtitle}</Text>}
+        <TokenExpiryBanner />
         {banners}
         {children}
       </Stack>
