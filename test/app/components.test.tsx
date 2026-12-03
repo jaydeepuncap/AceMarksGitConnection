@@ -73,6 +73,21 @@ describe('loading and error states', () => {
     expect(screen.queryByText(/req-9/)).not.toBeInTheDocument();
   });
 
+  it('explains missing Shopify access with the granted scopes and a Grant access button', () => {
+    const err = new ApiClientError(
+      403,
+      'SHOPIFY_ACCESS_DENIED',
+      'Shopify refused this request: [API] This action requires merchant approval for read_themes scope.',
+      { reason: '…', grantedScopes: [], requiredScopes: ['read_themes', 'write_themes'] },
+    );
+    const { container } = wrap(<ErrorBanner error={err} />);
+    expect(container.querySelector('s-banner')!.getAttribute('heading')).toBe('Shopify access needs approval');
+    expect(
+      screen.getByText('This store granted: no access · The app needs: read_themes, write_themes'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Grant access')).toBeInTheDocument();
+  });
+
   it('renders nothing without an error', () => {
     const { container } = wrap(<ErrorBanner error={null} />);
     expect(container).toBeEmptyDOMElement();

@@ -7,13 +7,21 @@ import type { Env } from '../../worker/env';
 export const SHA_B = 'b'.repeat(40);
 export const SHA_D = 'd'.repeat(40);
 
+/** A stable, Shopify-style numeric shop ID for a test shop domain. */
+export const shopifyShopIdFor = (shopDomain: string) =>
+  String(60_000_000_000 + [...shopDomain].reduce((sum, ch) => sum * 31 + ch.charCodeAt(0), 7) % 1_000_000_000);
+
 /** Creates an installed shop with a non-expiring offline token, a GitHub connection and settings. */
 export async function seedShop(env: Env, shopDomain: string, opts: { github?: boolean } = {}) {
   const db = getDb(env.DB);
-  const shop = await storeOfflineToken(env, db, shopDomain, {
-    access_token: `shpat_${shopDomain.replace(/\W/g, '')}_token`,
-    scope: 'read_themes,write_themes',
-  });
+  const shop = await storeOfflineToken(
+    env,
+    db,
+    shopDomain,
+    { access_token: `shpat_${shopDomain.replace(/\W/g, '')}_token`, scope: 'read_themes,write_themes' },
+    // Shops are stored under Shopify's numeric shop ID; a stable one per domain for tests.
+    { shopifyShopId: shopifyShopIdFor(shopDomain) },
+  );
   if (opts.github !== false) {
     await upsertGithubConnection(db, shop.id, {
       authType: 'fine_grained_pat',

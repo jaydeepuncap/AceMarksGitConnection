@@ -76,12 +76,34 @@ export interface ShopTokenWrite {
   refreshTokenExpiresAt: Date | null;
 }
 
-/** Creates or re-activates a shop with fresh offline credentials (install / reinstall / token exchange). */
-export async function upsertInstalledShop(db: Database, shopDomain: string, tokens: ShopTokenWrite): Promise<Shop> {
+/** Shopify's numeric shop ID ("68765432101"), as opposed to a generated UUID. */
+export const isShopifyShopId = (id: string) => /^\d+$/.test(id);
+
+/**
+ * Creates or re-activates a shop with fresh offline credentials (install / reinstall / token exchange).
+ * With `shopifyShopId`, a new shop gets it as its ID and an existing shop is moved over to it.
+ */
+export async function upsertInstalledShop(
+  db: Database,
+  shopDomain: string,
+  tokens: ShopTokenWrite,
+  shopifyShopId: string | null = null,
+): Promise<Shop> {
   const now = new Date();
+  if (shopifyShopId) {
+    const existing = await findShopByDomain(db, shopDomain);
+    if (existing && existing.id !== shopifyShopId) await adoptShopifyShopId(db, existing, shopifyShopId);
+  }
   const [row] = await db
     .insert(shops)
-    .values({ shopDomain, status: 'installed', installedAt: now, ...tokens, tokenVersion: 1 })
+    .values({
+      ...(shopifyShopId ? { id: shopifyShopId } : {}),
+      shopDomain,
+      status: 'installed',
+      installedAt: now,
+      ...tokens,
+      tokenVersion: 1,
+    })
     .onConflictDoUpdate({
       target: shops.shopDomain,
       set: {
@@ -96,6 +118,45 @@ export async function upsertInstalledShop(db: Database, shopDomain: string, toke
     .returning();
   if (!row) throw new Error('Failed to persist shop');
   return row;
+}
+
+/** Every table that refers to a shop. */
+const SHOP_CHILD_TABLES = [
+  sessions,
+  githubConnections,
+  appSettings,
+  syncHistory,
+  syncOperations,
+  themeBranchSync,
+  themeMappings,
+] as const;
+
+/**
+ * Moves a shop (and every row that refers to it) to Shopify's shop ID, in one atomic batch: a copy of
+ * the shop row is added under the new ID, the other tables are pointed at it, the old row is removed.
+ * The old ID is kept as `legacyId` (KV backups are stored under it). Safe when two requests race: the
+ * loser's batch fails on the duplicate ID and the shop is read again.
+ */
+export async function adoptShopifyShopId(db: Database, shop: Shop, shopifyShopId: string): Promise<Shop> {
+  if (shop.id === shopifyShopId) return shop;
+  const oldId = shop.id;
+  const { id: _id, ...rest } = shop;
+  const parking = `${shop.shopDomain}#moving-${oldId}`;
+  try {
+    await db.batch([
+      db.insert(shops).values({ ...rest, id: shopifyShopId, shopDomain: parking, legacyId: shop.legacyId ?? oldId }),
+      ...SHOP_CHILD_TABLES.map((table) =>
+        db.update(table).set({ shopId: shopifyShopId }).where(eq(table.shopId, oldId)),
+      ),
+      db.delete(shops).where(eq(shops.id, oldId)),
+      db.update(shops).set({ shopDomain: shop.shopDomain }).where(eq(shops.id, shopifyShopId)),
+    ]);
+  } catch (err) {
+    const moved = await findShopByDomain(db, shop.shopDomain);
+    if (moved?.id === shopifyShopId) return moved;
+    throw err;
+  }
+  return (await findShopById(db, shopifyShopId))!;
 }
 
 /**

@@ -18,7 +18,7 @@ import {
   type ShopifyGraphqlClient,
   type ThemeFileBody,
 } from '../lib/shopify-graphql';
-import { backupKey } from './executor';
+import { readBackup } from './executor';
 
 const MAX_RESTORE_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
@@ -39,7 +39,7 @@ type Backup = { path: string; absent?: true; type?: ThemeFileBody['type']; value
  * requests of one invocation; each file needs a backup read). Call again from `next` until it is null.
  */
 export async function restoreBackup(
-  deps: { db: Database; admin: ShopifyGraphqlClient; kv: KVNamespace; logger: Logger },
+  deps: { db: Database; admin: ShopifyGraphqlClient; kv: KVNamespace; logger: Logger; legacyShopId?: string | null },
   run: SyncHistoryRow,
   step: { start: number; maxFiles: number } = { start: 0, maxFiles: Number.MAX_SAFE_INTEGER },
 ): Promise<RestoreResult> {
@@ -49,7 +49,7 @@ export async function restoreBackup(
   const writes: { filename: string; body: ThemeFileBody }[] = [];
   const removals: string[] = [];
   for (const op of ops.slice(step.start, end)) {
-    const raw = await kv.get(backupKey(run.shopId, run.id, op.path));
+    const raw = await readBackup(kv, { shopId: run.shopId, legacyShopId: deps.legacyShopId }, run.id, op.path);
     if (raw === null) continue;
     const backup = JSON.parse(raw) as Backup;
     if (backup.absent) removals.push(op.path);
