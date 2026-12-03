@@ -273,14 +273,23 @@ export const md5Matches = (bytes: Uint8Array, checksum: string) => {
 const codeCheckBudget = (input: PlanInput) =>
   input.downloadBudget === undefined ? Infinity : Math.floor(input.downloadBudget * 0.6);
 
+const codeCheckCandidates = (ops: PlannedOp[]) => ops.filter((op) => op.action === 'upsert' && isCheckedFile(op.path));
+
+/** Files the code check downloads in the preview (the direct-edit check may use the rest of the budget). */
+const codeCheckDownloads = (input: PlanInput, ops: PlannedOp[]) =>
+  Math.min(codeCheckCandidates(ops).length, MAX_CODE_CHECK_FILES, codeCheckBudget(input));
+
+/** At most this many not-compared paths are kept with the review (the count is always exact). */
+const MAX_NOT_CHECKED_PATHS = 200;
+
 /** Step 3: code check (Liquid / JSON) of the files that will be written. */
 async function runCodeCheck(
   github: GitHubClient,
   input: PlanInput,
   ops: PlannedOp[],
 ): Promise<SyncChecks['code']> {
-  const candidates = ops.filter((op) => op.action === 'upsert' && isCheckedFile(op.path));
-  const checked = candidates.slice(0, Math.min(MAX_CODE_CHECK_FILES, codeCheckBudget(input)));
+  const candidates = codeCheckCandidates(ops);
+  const checked = candidates.slice(0, codeCheckDownloads(input, ops));
   const issues: CodeIssue[] = [];
   for (let i = 0; i < checked.length; i += 6) {
     await Promise.all(
@@ -320,18 +329,23 @@ async function detectDirectEdits(
   }
   const touched = ops.filter((op) => op.action !== 'skip' && existing.has(op.path));
   const found: DirectEdit[] = [];
+  /** Files that could not be compared: they may hold edits made in Shopify, so they are never reported as clean. */
+  const notChecked: string[] = [];
   const compare: { path: string; sha: string; checksum: string; updatedAt: string | null }[] = [];
   for (const op of touched) {
     const current = existing.get(op.path)!;
-    if (!current.checksumMd5) continue;
+    if (!current.checksumMd5) {
+      notChecked.push(op.path);
+      continue;
+    }
     const before = baseFiles.get(op.path);
     if (!before) found.push({ path: op.path, updatedAt: current.updatedAt });
     else compare.push({ path: op.path, sha: before.sha, checksum: current.checksumMd5, updatedAt: current.updatedAt });
   }
-  const limited = compare.slice(
-    0,
-    Math.min(MAX_DIRECT_EDIT_DOWNLOADS, Math.max(0, (input.downloadBudget ?? Infinity) - codeCheckBudget(input))),
-  );
+  // The direct-edit check may use every download the code check leaves unused.
+  const budget = Math.max(0, (input.downloadBudget ?? Infinity) - codeCheckDownloads(input, ops));
+  const limited = compare.slice(0, Math.min(MAX_DIRECT_EDIT_DOWNLOADS, budget));
+  notChecked.push(...compare.slice(limited.length).map((item) => item.path));
   for (let i = 0; i < limited.length; i += 6) {
     await Promise.all(
       limited.slice(i, i + 6).map(async (item) => {
@@ -341,11 +355,15 @@ async function detectDirectEdits(
     );
   }
   found.sort((a, b) => a.path.localeCompare(b.path));
-  const notCompared = compare.length - limited.length;
+  notChecked.sort();
   return {
-    status: found.length > 0 ? 'warning' : 'passed',
+    status: found.length > 0 || notChecked.length > 0 ? 'warning' : 'passed',
     files: found,
-    note: notCompared > 0 ? `${notCompared} more file(s) were not compared because the sync is very large.` : null,
+    note:
+      notChecked.length > 0
+        ? `${notChecked.length} file(s) could not be checked for edits made in Shopify, so they may hold such edits.`
+        : null,
+    notChecked: { count: notChecked.length, paths: notChecked.slice(0, MAX_NOT_CHECKED_PATHS) },
   };
 }
 

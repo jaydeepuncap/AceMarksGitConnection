@@ -88,6 +88,11 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
   const liveConfirmed = !live || (ack && typedName === preview?.theme.name);
   const codeBlocked = preview?.checks.code.status === 'failed';
   const editsWarning = preview?.checks.directEdits.status === 'warning';
+  // Files the review could not compare: never reported as "no direct edits".
+  const notChecked = preview?.checks.directEdits.notChecked?.count ?? 0;
+  const notCheckedPaths = preview?.checks.directEdits.notChecked?.paths ?? [];
+  const notCheckedList =
+    notCheckedPaths.slice(0, 10).join(', ') + (notChecked > 10 ? ` and ${notChecked - 10} more` : '');
   // Nothing to write (e.g. only ignored files changed): confirming just records the commit as the theme's
   // commit, so it stops showing as waiting. Not for re-applying an older commit, which would move it back.
   const markOnly = !!preview && writes === 0 && preview.strategy !== 'commit_changes';
@@ -165,12 +170,24 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
             </Banner>
           ) : null}
           {editsWarning && (
-            <Banner tone="warning" heading="Files were edited directly in Shopify">
+            <Banner
+              tone="warning"
+              heading={
+                preview.checks.directEdits.files.length > 0
+                  ? 'Files were edited directly in Shopify'
+                  : 'Some files could not be checked for edits made in Shopify'
+              }
+            >
               {preview.checks.directEdits.files.map((f) => (
                 <Paragraph key={f.path}>
                   {`${f.path}${f.updatedAt ? ` was edited on ${new Date(f.updatedAt).toLocaleString()}` : ' was changed in Shopify'}.`}
                 </Paragraph>
               ))}
+              {notChecked > 0 && (
+                <Paragraph>
+                  {`${notChecked} file(s) could not be compared with their last synced version, so edits made in Shopify (for example an accessibility fix) may be replaced: ${notCheckedList}.`}
+                </Paragraph>
+              )}
               <Checkbox
                 label="Replace these files with the repository version"
                 checked={acceptEdits}

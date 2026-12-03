@@ -361,7 +361,18 @@ export interface DirectEdit {
 /** Step 3 — automatic checks, run before anything changes. */
 export interface SyncChecks {
   code: { status: 'passed' | 'failed'; filesChecked: number; filesDeferred: number; issues: CodeIssue[] };
-  directEdits: { status: 'passed' | 'warning' | 'skipped'; files: DirectEdit[]; note: string | null };
+  directEdits: {
+    status: 'passed' | 'warning' | 'skipped';
+    files: DirectEdit[];
+    note: string | null;
+    /**
+     * Files the sync replaces or removes that could not be compared with their last synced version
+     * (sync too large for one check, or Shopify gave no checksum). They may hold edits made in Shopify,
+     * so the status is "warning" and replacing them needs the same explicit OK as a direct edit.
+     * Absent on reviews prepared before this field existed.
+     */
+    notChecked?: { count: number; paths: string[] };
+  };
 }
 
 export interface IncludedCommit {

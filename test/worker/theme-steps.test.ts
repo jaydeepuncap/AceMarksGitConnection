@@ -205,6 +205,35 @@ describe('updating a theme, step by step', () => {
     expect((await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true, acceptDirectEdits: true })).status).toBe(202);
   });
 
+  it('never reports "no direct edits" for files a Full sync could not compare (browser test F1)', async () => {
+    await setup();
+    // GitHub lists a tree alphabetically, so a real theme's many assets come before its sections.
+    const assets = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`assets/a${String(i).padStart(2, '0')}.css`, `.a${i}{}`]));
+    const C4 = '4'.repeat(40);
+    w.history.push({ sha: C4, message: 'Add many assets', files: { ...assets, ...F1 } });
+    await sync(C4, { strategy: 'full_snapshot' });
+    w.theme.set('sections/cart.liquid', { value: '<accessibility fix made in shopify>', updatedAt: '2026-10-12T09:00:00Z' });
+
+    const preview = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C4, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
+    // 34 files exist in the theme; the default budget compares 22 (25 downloads minus 3 for the code check).
+    expect(preview.checks.directEdits.status).toBe('warning');
+    expect(preview.checks.directEdits.notChecked?.count).toBe(12);
+    expect(preview.checks.directEdits.notChecked?.paths).toContain('sections/cart.liquid');
+
+    const refused = await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.code).toBe('DIRECT_EDITS_FOUND');
+    expect(w.theme.get('sections/cart.liquid')!.value).toBe('<accessibility fix made in shopify>');
+    expect((await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true, acceptDirectEdits: true })).status).toBe(202);
+  });
+
+  it('reports "no direct edits" only when every replaced file was compared', async () => {
+    await setup();
+    await sync(C1, { strategy: 'commit_changes' });
+    const preview = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C1, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
+    expect(preview.checks.directEdits).toMatchObject({ status: 'passed', files: [], notChecked: { count: 0, paths: [] } });
+  });
+
   it('blocks code errors before they reach Shopify', async () => {
     await setup();
     w.history.push({ sha: '4'.repeat(40), message: 'Broken', files: { ...F3, 'sections/cart.liquid': '{% if cart %}' } });

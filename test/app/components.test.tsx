@@ -280,4 +280,47 @@ describe('Review before a full sync', () => {
     fireEvent(ack, new Event('change', { bubbles: true }));
     await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
   });
+
+  it('says which files could not be checked for Shopify edits and asks before replacing them', async () => {
+    const { ConfirmSyncModal } = await import('../../app/components/ConfirmSyncModal');
+    const preview = {
+      syncId: 's2',
+      expiresAt: '2026-12-03T12:00:00Z',
+      base: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', message: 'Previous update' },
+      commitsIncluded: [],
+      conflicts: [],
+      repository: 'acme/theme',
+      branch: 'main',
+      commit: { sha: 'a'.repeat(40), message: 'Homepage heading' },
+      theme: { id: 'gid://shopify/OnlineStoreTheme/1', numericId: '1', name: 'Copy of Dawn', role: 'UNPUBLISHED', isLive: false, writable: true },
+      strategy: 'full_snapshot',
+      requiresLiveConfirmation: false,
+      summary: { creates: 0, updates: 40, deletes: 0, skipped: 0, ignored: 0, total: 40 },
+      warnings: [],
+      checks: {
+        code: { status: 'passed', filesChecked: 3, filesDeferred: 0, issues: [] },
+        directEdits: {
+          status: 'warning',
+          files: [],
+          note: '2 file(s) could not be checked for edits made in Shopify, so they may hold such edits.',
+          notChecked: { count: 2, paths: ['sections/footer.liquid', 'templates/index.json'] },
+        },
+      },
+      operations: [],
+    };
+    const { container } = wrap(
+      <ConfirmSyncModal open preview={preview as never} submitting={false} error={null} onClose={() => undefined} onConfirm={() => undefined} />,
+    );
+    expect(container.querySelector('s-banner[heading="Some files could not be checked for edits made in Shopify"]')).not.toBeNull();
+    expect(container.textContent).toContain('sections/footer.liquid, templates/index.json');
+    expect(container.textContent).not.toContain('no direct edits in Shopify');
+    const confirm = container.querySelector('s-button[slot="primary-action"]')!;
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    const replace = [...container.querySelectorAll('s-checkbox')].find(
+      (c) => c.getAttribute('label') === 'Replace these files with the repository version',
+    ) as HTMLElement & { checked?: boolean };
+    replace.checked = true;
+    fireEvent(replace, new Event('change', { bubbles: true }));
+    await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+  });
 });

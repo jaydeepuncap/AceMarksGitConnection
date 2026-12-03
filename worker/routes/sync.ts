@@ -214,11 +214,14 @@ export const syncRoutes = new Hono<AppEnv>()
       });
     }
     if (checks?.directEdits.status === 'warning' && body.acceptDirectEdits !== true) {
+      const notChecked = checks.directEdits.notChecked?.count ?? 0;
       throw new ApiError(
         422,
         'DIRECT_EDITS_FOUND',
-        'Some files were edited directly in Shopify since the last sync. Confirm that they may be replaced.',
-        { details: { files: checks.directEdits.files } },
+        checks.directEdits.files.length > 0
+          ? 'Some files were edited directly in Shopify since the last sync. Confirm that they may be replaced.'
+          : `${notChecked} file(s) could not be checked for edits made in Shopify. Confirm that they may be replaced.`,
+        { details: { files: checks.directEdits.files, notChecked: checks.directEdits.notChecked ?? null } },
       );
     }
 
