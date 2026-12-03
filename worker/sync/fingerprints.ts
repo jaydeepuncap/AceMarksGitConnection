@@ -176,3 +176,33 @@ export async function recordTouchedFiles(
     }
   }
 }
+
+/**
+ * Last-moment check while a confirmed sync writes: whether `path` was changed in Shopify after the review
+ * (it no longer matches the record) and was not approved for replacing in the review (`accepted`).
+ * `now` is the file as it is now (undefined: not in the theme). A file Shopify gives no checksum for was
+ * already reported as "not checked" in the review, which needed the same approval.
+ */
+export function changedAfterReview(
+  record: Record<string, string>,
+  accepted: Set<string>,
+  path: string,
+  now: ThemeFileInfo | undefined,
+): boolean {
+  if (path === THEME_SYNC_MARKER_PATH || accepted.has(path)) return false;
+  const recorded = record[path];
+  if (!now) return recorded !== undefined; // deleted in Shopify
+  if (!now.checksumMd5) return false;
+  return recorded === undefined || recorded !== now.checksumMd5; // added or edited in Shopify
+}
+
+/** Files approved for replacing in a confirmed review (the "Replace" OK). */
+export function acceptedInReview(options: unknown): Set<string> {
+  const o = (options ?? {}) as {
+    acceptedDirectEdits?: boolean;
+    checks?: { directEdits?: { files?: { path: string }[]; notChecked?: { paths?: string[] } } };
+  };
+  if (o.acceptedDirectEdits !== true) return new Set();
+  const edits = o.checks?.directEdits;
+  return new Set([...(edits?.files ?? []).map((f) => f.path), ...(edits?.notChecked?.paths ?? [])]);
+}

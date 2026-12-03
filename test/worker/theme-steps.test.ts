@@ -320,6 +320,49 @@ describe('updating a theme, step by step', () => {
     });
   });
 
+  describe('last-moment check while writing', () => {
+    const review = async (sha: string, extra: Record<string, unknown> = {}) =>
+      (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: sha, themeId: THEME_DEV.id, branch: 'main', strategy: 'since_last_sync', allowDeletes: true, ...extra })).body.data;
+
+    it('leaves a file changed in Shopify after the review as it is, and writes the rest', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const preview = await review(C3);
+      expect(preview.checks.directEdits.status).toBe('passed');
+      // Someone (or another app) edits two files between the review and the confirmation.
+      w.theme.set('sections/cart.liquid', { value: '<accessibility fix>', updatedAt: '2026-10-12T09:00:00Z' });
+      w.theme.set('snippets/old-cart.liquid', { value: '<div role="list">old</div>', updatedAt: '2026-10-12T09:00:00Z' });
+      expect((await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true })).status).toBe(202);
+      await drain();
+
+      expect(w.theme.get('sections/cart.liquid')!.value).toBe('<accessibility fix>');
+      expect(w.theme.get('snippets/old-cart.liquid')!.value).toBe('<div role="list">old</div>'); // not deleted either
+      expect(w.theme.get('snippets/cart-item.liquid')!.value).toBe(F3['snippets/cart-item.liquid']);
+      const detail = (await api<SyncRunDetail>('GET', `/api/sync/history/${preview.syncId}`)).body.data;
+      expect(detail.status).toBe('partially_failed');
+      const held = detail.operations.filter((op) => op.status === 'failed');
+      expect(held.map((op) => op.path).sort()).toEqual(['sections/cart.liquid', 'snippets/old-cart.liquid']);
+      expect(held.every((op) => op.failure?.kind === 'edited_in_shopify')).toBe(true);
+
+      // Retrying does not overwrite them either: a new review has to show the change first.
+      expect((await api('POST', `/api/sync/history/${preview.syncId}/retry`, {})).status).toBe(202);
+      await drain();
+      expect(w.theme.get('sections/cart.liquid')!.value).toBe('<accessibility fix>');
+    });
+
+    it('replaces a file the review listed and the user approved', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      w.theme.set('sections/cart.liquid', { value: '<edited before the review>', updatedAt: '2026-10-12T09:00:00Z' });
+      const preview = await review(C3);
+      expect(preview.checks.directEdits.files.map((f) => f.path)).toEqual(['sections/cart.liquid']);
+      expect((await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true, acceptDirectEdits: true })).status).toBe(202);
+      await drain();
+      expect(w.theme.get('sections/cart.liquid')!.value).toBe(F3['sections/cart.liquid']);
+      expect((await api<SyncRunDetail>('GET', `/api/sync/history/${preview.syncId}`)).body.data.status).toBe('succeeded');
+    });
+  });
+
   it('blocks code errors before they reach Shopify', async () => {
     await setup();
     w.history.push({ sha: '4'.repeat(40), message: 'Broken', files: { ...F3, 'sections/cart.liquid': '{% if cart %}' } });

@@ -472,7 +472,8 @@ export interface SyncRun {
  *   changed   — the repository no longer matches the plan; run the full update again
  *   other     — anything else (see `detail`)
  */
-export type FailureKind = 'temporary' | 'code' | 'changed' | 'other';
+/** edited_in_shopify: the file was changed in Shopify after the review and was left alone (start a new review). */
+export type FailureKind = 'temporary' | 'code' | 'changed' | 'edited_in_shopify' | 'other';
 export interface FailureInfo {
   kind: FailureKind;
   reason: string;

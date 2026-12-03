@@ -217,8 +217,11 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
   const previewFailed =
     data?.status === 'failed' && data.filesChanged === 0 && (data.operations ?? []).length === 0 && !!data.errorDetails;
   const incomplete = !previewFailed && (data?.status === 'partially_failed' || data?.status === 'failed');
-  // Retrying cannot fix a code error; the developer has to.
-  const retryHelps = failed.length === 0 || failed.some((op) => op.failure?.kind !== 'code');
+  // Retrying cannot fix a code error (the developer has to) or a file changed in Shopify after the
+  // review (a new review has to show the change first).
+  const retryHelps =
+    failed.length === 0 || failed.some((op) => op.failure?.kind !== 'code' && op.failure?.kind !== 'edited_in_shopify');
+  const editedAfterReview = failed.some((op) => op.failure?.kind === 'edited_in_shopify');
 
   const operations = (data?.operations ?? []).filter((op) => showSkipped || op.status !== 'skipped');
   // Files written or failed so far (live while the update runs).
@@ -497,7 +500,13 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
                     </Button>
                   )}
                 </Stack>
-                {!retryHelps && !data.restoredAt && (
+                {editedAfterReview && !data.restoredAt && (
+                  <Text color="subdued">
+                    Some files were changed in Shopify after the review, so they were left as they are. If the change
+                    should stay (for example an accessibility fix), copy it into GitHub; then start a new review.
+                  </Text>
+                )}
+                {!retryHelps && !editedAfterReview && !data.restoredAt && (
                   <Text color="subdued">
                     Every failed file has a code error: ask your developer to fix it, then apply the new update.
                   </Text>

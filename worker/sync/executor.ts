@@ -44,10 +44,11 @@ import {
   getThemeFileBodies,
   getThemeFilesMetadata,
   type ThemeFileBody,
+  type ThemeFileInfo,
 } from '../lib/shopify-graphql';
 import { THEME_SYNC_MARKER_PATH } from '../../shared/theme-paths';
 import { checkThemeFile } from './code-check';
-import { recordTouchedFiles } from './fingerprints';
+import { acceptedInReview, changedAfterReview, getFingerprints, recordTouchedFiles } from './fingerprints';
 import { buildThemeSyncMarker, fetchThemeSyncMarker, type ThemeSyncMarker } from './theme-state';
 import { splitRepository } from '../lib/validators';
 import { IGNORED_REASON, MAX_FILE_BYTES, md5Matches } from './planner';
@@ -188,6 +189,33 @@ async function backupFiles(
   await addBackedUp(ctx.db, ctx.shopId, run.id, missing.length);
 }
 
+/** Last-moment check: the fingerprint record and the files the review approved for replacing. */
+interface ReviewGuard {
+  record: Record<string, string>;
+  accepted: Set<string>;
+}
+
+const CHANGED_AFTER_REVIEW =
+  'CHANGED_IN_SHOPIFY: This file was changed in Shopify after the review, so it was not replaced. Start a new review to see the change.';
+
+/** Operations whose file was changed in Shopify after the review: marked failed and left alone. */
+async function holdChangedFiles(
+  db: Database,
+  shopId: string,
+  guard: ReviewGuard | null,
+  ops: SyncOperationRow[],
+  current: Map<string, ThemeFileInfo>,
+  logger: Logger,
+): Promise<SyncOperationRow[]> {
+  if (!guard) return [];
+  const held = ops.filter((op) => changedAfterReview(guard.record, guard.accepted, op.path, current.get(op.path)));
+  if (held.length > 0) {
+    logger.warn('sync.changed_after_review', { files: held.map((op) => op.path) });
+    await updateOperations(db, shopId, held.map((op) => op.id), { status: 'failed', error: CHANGED_AFTER_REVIEW, incrementAttempts: true });
+  }
+  return held;
+}
+
 async function processUpserts(
   ctx: {
     db: Database;
@@ -198,6 +226,7 @@ async function processUpserts(
     logger: Logger;
     kv: KVNamespace;
     fetchImpl?: typeof fetch;
+    guard: ReviewGuard | null;
   },
   run: { id: string; repository: string; commitSha: string; themeId: string },
   ops: SyncOperationRow[],
@@ -256,6 +285,13 @@ async function processUpserts(
         batchOps = batch.map((b) => b.op);
         if (batch.length === 0) continue;
       }
+      // Never replace a file changed in Shopify after the review (unless the review approved it).
+      const held = await holdChangedFiles(db, shopId, ctx.guard, batchOps, current, logger);
+      if (held.length > 0) {
+        batch = batch.filter((b) => !held.includes(b.op));
+        batchOps = batch.map((b) => b.op);
+        if (batch.length === 0) continue;
+      }
       // Step 5: the theme's current version of these files is saved first.
       await backupFiles(ctx, run, batchOps.map((o) => o.path));
       const result = await upsertThemeFiles(
@@ -304,13 +340,28 @@ async function processUpserts(
 }
 
 async function processDeletes(
-  ctx: { db: Database; shopId: string; admin: ShopifyGraphqlClient; logger: Logger; kv: KVNamespace; fetchImpl?: typeof fetch },
+  ctx: {
+    db: Database;
+    shopId: string;
+    admin: ShopifyGraphqlClient;
+    logger: Logger;
+    kv: KVNamespace;
+    fetchImpl?: typeof fetch;
+    guard: ReviewGuard | null;
+  },
   run: { id: string; themeId: string },
-  ops: SyncOperationRow[],
+  allOps: SyncOperationRow[],
 ): Promise<void> {
   const { db, shopId, admin, logger } = ctx;
   const themeId = run.themeId;
+  let ops = allOps;
   try {
+    if (ctx.guard) {
+      const current = await getThemeFilesMetadata(admin, themeId, ops.map((o) => o.path));
+      const held = await holdChangedFiles(db, shopId, ctx.guard, ops, current, logger);
+      ops = ops.filter((op) => !held.includes(op));
+      if (ops.length === 0) return;
+    }
     await backupFiles(ctx, run, ops.map((o) => o.path));
     const result = await deleteThemeFiles(admin, themeId, ops.map((o) => o.path));
     const byName = new Map(ops.map((o) => [o.path, o]));
@@ -486,6 +537,8 @@ export async function processSyncChunk(
     return { done: true };
   }
 
+  // Last-moment check against the fingerprint record (themes without one rely on the review's checks).
+  const fingerprints = await getFingerprints(db, shopId, run.themeId);
   const ctx = {
     db,
     shopId,
@@ -495,6 +548,7 @@ export async function processSyncChunk(
     logger,
     kv: env.KV,
     fetchImpl: options.fetchImpl,
+    guard: fingerprints ? { record: fingerprints.files, accepted: acceptedInReview(run.options) } : null,
   };
   const ignorePatterns = (await getSettings(db, shopId)).syncPreferences.ignorePatterns;
   // Cloudflare limits the requests of one invocation: write at most this many files now and let the

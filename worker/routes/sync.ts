@@ -231,7 +231,14 @@ export const syncRoutes = new Hono<AppEnv>()
     // Atomic previewed → queued: a double-submit cannot start two runs.
     const queued = await transitionSyncRun(db, shop.id, run.id, ['previewed'], 'queued', {
       attempt: 1,
-      options: { ...(run.options as object), confirmedLive: isLive, confirmedBy: userId },
+      options: {
+        ...(run.options as object),
+        confirmedLive: isLive,
+        confirmedBy: userId,
+        // The files listed in the review may be replaced; any other file changed in Shopify after the
+        // review is left alone while writing (last-moment check in the executor).
+        acceptedDirectEdits: body.acceptDirectEdits === true,
+      },
     });
     if (!queued) throw new ApiError(409, 'CONFLICT', 'This preview was confirmed by another request');
 
