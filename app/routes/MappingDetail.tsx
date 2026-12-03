@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AppLayout } from '../components/AppLayout';
 import { COMMITS_PER_PAGE, CommitSyncPanel } from '../components/CommitSyncPanel';
-import { ConfirmSyncModal } from '../components/ConfirmSyncModal';
+import { ConfirmSyncModal, directEditText } from '../components/ConfirmSyncModal';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { LoadingState } from '../components/LoadingState';
 import { BranchThemeTitle, Card, CardSection, KeyValue, StatusBadge } from '../components/Common';
@@ -57,6 +57,8 @@ export default function MappingDetail() {
     [mapping?.id, refreshKey],
     !!mapping,
   );
+  // Files changed directly in Shopify since the last sync (Patrol, the theme editor, another app).
+  const edits = useApiQuery(() => api.mappings.shopifyEdits(mapping!.id), [mapping?.id, refreshKey], !!mapping);
   const confirmSync = useMutation(api.sync.confirm);
   // "Review N updates": everything from the theme's commit up to the branch head, in one review.
   const syncAll = useMutation(async () => {
@@ -107,7 +109,10 @@ export default function MappingDetail() {
         waiting: commits.data ? commits.data.waiting : null,
         waitingMore: !!commits.data?.waitingMore,
         lastRunStatus: lastRun?.status ?? null,
+        editedInShopify: edits.data?.total ?? 0,
       });
+  const edited = edits.data?.total ?? 0;
+  const editedList = (edits.data?.files ?? []).slice(0, 10).map((e) => `${e.path} ${directEditText(e)}`);
   const waiting = commits.data?.waiting ?? 0;
 
   const refresh = () => {
@@ -194,6 +199,22 @@ export default function MappingDetail() {
             heading="The updates could not be prepared"
             onDismiss={syncAll.clearError}
           />
+          {edited > 0 && edits.data && (
+            <Banner
+              tone="warning"
+              heading={edited === 1 ? 'A file was edited directly in Shopify' : `${edited} files were edited directly in Shopify`}
+            >
+              <Paragraph>
+                {`${editedList.join('; ')}${edited > editedList.length ? `; and ${edited - editedList.length} more` : ''}.`}
+              </Paragraph>
+              <Paragraph>
+                {`Copy these changes into the ${mapping.branch} branch in GitHub, or the next sync will replace them (the sync review will ask first). An edit an accessibility tool such as Patrol made counts too. Files in Settings → Ignore are left out: syncs never replace them.`}
+              </Paragraph>
+              {edits.data.watchingSince && (
+                <Text color="subdued">{`Theme Sync has watched this theme for edits since ${formatDate(edits.data.watchingSince)}.`}</Text>
+              )}
+            </Banner>
+          )}
           {themes.data && !theme && (
             <Banner tone="critical" heading="The theme no longer exists">
               <Paragraph>

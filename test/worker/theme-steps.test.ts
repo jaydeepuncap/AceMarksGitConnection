@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CommitsResponse, LastSynced, Paginated, SyncPreview, SyncRun, SyncRunDetail, ThemeMapping, ThemeMappingsResponse } from '../../shared/api-types';
+import type { CommitsResponse, LastSynced, Paginated, SyncPreview, SyncRun, ShopifyEditsResponse, SyncRunDetail, ThemeMapping, ThemeMappingsResponse } from '../../shared/api-types';
 import { app } from '../../worker/index';
 import { createLogger } from '../../worker/lib/logger';
 import { handleSyncMessage } from '../../worker/sync/dispatch';
@@ -295,7 +295,7 @@ describe('updating a theme, step by step', () => {
       expect((await fullSyncPreview(C1)).checks.directEdits).toMatchObject({ status: 'passed', files: [] });
     });
 
-    it('a new record leaves out files changed in Shopify after the last sync', async () => {
+    it('a new record marks files changed in Shopify after the last sync as edited', async () => {
       await setup();
       await sync(C1, { strategy: 'commit_changes' });
       // The theme loses its record (e.g. it was synced before this version of the app).
@@ -303,7 +303,34 @@ describe('updating a theme, step by step', () => {
       w.theme.set('assets/cart.css', { value: '.cart{outline:2px solid}', updatedAt: '2099-01-01T00:00:00Z' });
       await sync(C2, { strategy: 'commit_changes' }); // starts a new record; it does not touch assets/cart.css
       const preview = await fullSyncPreview(C2);
-      expect(preview.checks.directEdits.files).toEqual([{ path: 'assets/cart.css', kind: 'added', updatedAt: '2099-01-01T00:00:00Z' }]);
+      expect(preview.checks.directEdits.files).toEqual([{ path: 'assets/cart.css', kind: 'edited', updatedAt: '2099-01-01T00:00:00Z' }]);
+    });
+
+    it('the mapping page lists files edited in Shopify, leaving out ignored files', async () => {
+      await setup();
+      const mappingId = (await api<ThemeMappingsResponse>('GET', '/api/mappings')).body.data.items[0]!.id;
+      const edits = async () => (await api<ShopifyEditsResponse>('GET', `/api/mappings/${mappingId}/shopify-edits`)).body.data;
+      await sync(C1, { strategy: 'commit_changes' });
+      expect(await edits()).toMatchObject({ status: 'checked', files: [], total: 0 });
+
+      await api('PUT', '/api/settings', { syncPreferences: { ignorePatterns: ['config/settings_data.json'] } });
+      w.theme.set('config/settings_data.json', { value: '{"current":"edited in the theme editor"}', updatedAt: '2026-10-12T09:00:00Z' });
+      w.theme.set('sections/cart.liquid', { value: '<accessibility fix>', updatedAt: '2026-10-12T09:00:00Z' });
+      w.theme.delete('snippets/old-cart.liquid');
+      const found = await edits();
+      expect(found).toMatchObject({ status: 'checked', total: 2, notChecked: 0 });
+      expect(found.files).toEqual([
+        { path: 'sections/cart.liquid', kind: 'edited', updatedAt: '2026-10-12T09:00:00Z' },
+        { path: 'snippets/old-cart.liquid', kind: 'deleted', updatedAt: null },
+      ]);
+      expect(found.watchingSince).toEqual(expect.any(String));
+
+      // A theme without a record starts one on the spot; files changed after the last sync still show.
+      await t.env.DB.prepare('DELETE FROM theme_file_fingerprints').run();
+      w.theme.set('sections/cart.liquid', { value: '<accessibility fix>', updatedAt: '2099-01-01T00:00:00Z' });
+      const started = await edits();
+      expect(started).toMatchObject({ status: 'started', files: [{ path: 'sections/cart.liquid', kind: 'edited' }], total: 1 });
+      expect((await edits()).status).toBe('checked');
     });
 
     it('when the record cannot be updated it is dropped, so the app falls back to comparing with GitHub', async () => {

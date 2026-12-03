@@ -49,7 +49,10 @@ vi.mock('../../app/lib/api-client', async (importOriginal) => {
         history: vi.fn().mockResolvedValue({ items: [run], page: 1, perPage: 5, hasNextPage: false }),
         last: vi.fn().mockResolvedValue(null),
       },
-      mappings: { list: vi.fn().mockResolvedValue({ items: [mapping] }) },
+      mappings: {
+        list: vi.fn().mockResolvedValue({ items: [mapping] }),
+        shopifyEdits: vi.fn().mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null }),
+      },
       themes: {
         list: vi
           .fn()

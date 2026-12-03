@@ -22,6 +22,7 @@ export type StatusKey =
   | "updates-waiting"
   | "not-synced"
   | "sync-failed"
+  | "edited-in-shopify"
   | "checking";
 
 type StatusDef = {
@@ -44,6 +45,7 @@ const STATUS_MAP: Record<StatusKey, StatusDef> = {
   "updates-waiting": { label: "Updates waiting", tone: "info", icon: "arrow-down" },
   "not-synced": { label: "Not synced yet", tone: "caution", icon: "alert-circle" },
   "sync-failed": { label: "Last sync failed", tone: "critical", icon: "alert-triangle" },
+  "edited-in-shopify": { label: "Edited in Shopify", tone: "caution", icon: "alert-triangle" },
   checking: { label: "Checking…", tone: "neutral" },
 };
 

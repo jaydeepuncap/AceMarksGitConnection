@@ -92,7 +92,7 @@ export const RESULT_BADGE: Partial<Record<SyncStatus, { label: string; tone: Ton
 
 export interface MappingStatus {
   /** Status key of the shared StatusBadge (components/Common/StatusBadge). */
-  key: 'up-to-date' | 'updates-waiting' | 'not-synced' | 'sync-failed' | 'checking';
+  key: 'up-to-date' | 'updates-waiting' | 'not-synced' | 'sync-failed' | 'checking' | 'edited-in-shopify';
   label: string;
   tone: Tone;
   /** One sentence that tells the merchant where the theme stands and what to do next. */
@@ -107,8 +107,11 @@ export function mappingStatus(input: {
   waiting: number | null;
   waitingMore: boolean;
   lastRunStatus: SyncStatus | null;
+  /** Files changed directly in Shopify since the last sync (null: not known yet). */
+  editedInShopify?: number | null;
 }): MappingStatus {
   const { themeName, branch, lastSyncedSha, waiting, waitingMore, lastRunStatus } = input;
+  const edited = input.editedInShopify ?? 0;
   if (lastRunStatus === 'failed' || lastRunStatus === 'partially_failed') {
     return {
       key: 'sync-failed',
@@ -136,10 +139,23 @@ export function mappingStatus(input: {
       description: `${n} new commit${waiting === 1 && !waitingMore ? ' is' : 's are'} on ${branch} but not in ${themeName} yet. Select them below and review the sync.`,
     };
   }
+  if (edited > 0) {
+    return {
+      key: 'edited-in-shopify',
+      label: `Up to date · ${editedInShopifyLabel(edited)}`,
+      tone: 'caution',
+      description: `${themeName} has every commit of ${branch}, but ${edited === 1 ? 'a file was' : `${edited} files were`} changed directly in Shopify since. Copy the change into GitHub, or the next sync will replace it.`,
+    };
+  }
   return {
     key: 'up-to-date',
     label: 'Up to date',
     tone: 'success',
     description: `${themeName} has every commit of ${branch} (${lastSyncedSha.slice(0, 7)}).`,
   };
+}
+
+/** "3 files edited in Shopify". */
+export function editedInShopifyLabel(n: number): string {
+  return `${n} file${n === 1 ? '' : 's'} edited in Shopify`;
 }

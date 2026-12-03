@@ -544,6 +544,26 @@ export interface ThemeMappingsResponse {
   items: ThemeMapping[];
 }
 
+/**
+ * GET /api/mappings/:id/shopify-edits: files of the mapped theme changed in Shopify (theme code
+ * editor, theme editor, another app) since Theme Sync last wrote them. Files matching Settings →
+ * Ignore are left out: syncs never replace them.
+ */
+export interface ShopifyEditsResponse {
+  /**
+   * `checked`: compared with the app's record. `started`: the theme had no record yet, so one was
+   * started now (only files changed after the last sync can show). `sync_running`: try again later.
+   */
+  status: 'checked' | 'started' | 'sync_running';
+  /** First files, sorted by path (at most 200); `total` counts all. */
+  files: DirectEdit[];
+  total: number;
+  /** Files Shopify gave no checksum for. */
+  notChecked: number;
+  /** When the app started watching this theme for edits; earlier edits cannot be known. */
+  watchingSince: string | null;
+}
+
 export interface CreateThemeMappingRequest {
   /** `owner/name`; defaults to Settings → repository. */
   repository?: string;

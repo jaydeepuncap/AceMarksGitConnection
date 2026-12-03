@@ -16,6 +16,7 @@ import type {
   CommitStatsResponse,
   CreateThemeMappingRequest,
   ThemeMapping,
+  ShopifyEditsResponse,
   ThemeMappingsResponse,
   UpdateThemeMappingRequest,
   ApiResponse,
@@ -180,6 +181,7 @@ export const api = {
     update: (id: string, body: UpdateThemeMappingRequest) =>
       apiRequest<ThemeMapping>('PUT', `/api/mappings/${encodeURIComponent(id)}`, { body }),
     remove: (id: string) => apiRequest<ThemeMapping>('DELETE', `/api/mappings/${encodeURIComponent(id)}`, { body: { confirm: true } }),
+    shopifyEdits: (id: string) => apiRequest<ShopifyEditsResponse>('GET', `/api/mappings/${encodeURIComponent(id)}/shopify-edits`),
   },
   themes: {
     list: (refresh = false) => apiRequest<ShopifyTheme[]>('GET', '/api/themes', { query: { refresh: refresh ? 1 : undefined } }),

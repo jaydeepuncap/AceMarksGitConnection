@@ -21,7 +21,7 @@ vi.mock('../../app/lib/api-client', async (importOriginal) => {
         update: vi.fn(),
       },
       themes: { list: vi.fn().mockResolvedValue([]) },
-      mappings: { list: vi.fn().mockResolvedValue({ items: [] }) },
+      mappings: { list: vi.fn().mockResolvedValue({ items: [] }), shopifyEdits: vi.fn().mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null }) },
       sync: { history: vi.fn(), get: vi.fn(), retry: vi.fn() },
     },
   };

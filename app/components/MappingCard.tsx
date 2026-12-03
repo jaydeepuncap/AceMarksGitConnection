@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api-client';
-import { firstLine, formatDate, mappingStatus, RESULT_BADGE, syncTypeLabel } from '../lib/format';
+import { editedInShopifyLabel, firstLine, formatDate, mappingStatus, RESULT_BADGE, syncTypeLabel } from '../lib/format';
 import { useApiQuery } from '../lib/hooks';
 import type { ShopifyTheme, ThemeMapping as Mapping } from '../lib/types';
 import { BranchThemeTitle, Card, CardSection, KeyValue, StatusBadge } from './Common';
@@ -30,6 +30,9 @@ export function MappingCard({
     [mapping.id],
   );
   const last = useApiQuery(() => api.sync.last({ themeId: mapping.themeId, branch: mapping.branch }), [mapping.id]);
+  // Files changed directly in Shopify since the last sync (Patrol, the theme editor, another app).
+  const edits = useApiQuery(() => api.mappings.shopifyEdits(mapping.id), [mapping.id]);
+  const edited = edits.data?.total ?? 0;
   const lastSynced = commits.data?.lastSynced ?? null;
   const run = last.data ?? null;
   const result = run ? RESULT_BADGE[run.status] : undefined;
@@ -43,6 +46,7 @@ export function MappingCard({
         waiting: commits.data ? commits.data.waiting : null,
         waitingMore: !!commits.data?.waitingMore,
         lastRunStatus: run?.status ?? null,
+        editedInShopify: edited,
       });
   const next =
     status.label === 'Not synced yet' ? 'Start full sync' : status.tone === 'info' ? 'Sync updates' : 'Open mapping';
@@ -61,7 +65,12 @@ export function MappingCard({
             role={theme?.role}
             themeMissing={themesLoaded && !theme}
           />
-          <StatusBadge status={status.key} label={status.label} />
+          <Stack direction="inline" gap="small-200" alignItems="center">
+            {edited > 0 && status.key !== 'edited-in-shopify' && (
+              <Badge tone="caution" icon="alert-triangle">{editedInShopifyLabel(edited)}</Badge>
+            )}
+            <StatusBadge status={status.key} label={status.label} />
+          </Stack>
         </Stack>
       </CardSection>
       <CardSection subdued>

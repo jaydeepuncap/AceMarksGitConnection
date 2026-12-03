@@ -91,6 +91,7 @@ vi.mock('../../app/lib/api-client', async (importOriginal) => {
         create: vi.fn(),
         update: vi.fn(),
         remove: vi.fn(),
+        shopifyEdits: vi.fn().mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null }),
       },
       sync: {
         last: vi.fn().mockResolvedValue(null),
@@ -323,6 +324,45 @@ describe('Mapping page', () => {
     expect(screen.getAllByText('Change theme').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Remove mapping').length).toBeGreaterThan(0);
   });
+});
+
+describe('Files edited directly in Shopify', () => {
+  it('shows them on the mapping page and on its card, with what to do', async () => {
+    const { api } = await import('../../app/lib/api-client');
+    const edits = {
+      status: 'checked',
+      files: [
+        { path: 'sections/cart.liquid', kind: 'edited', updatedAt: '2026-10-12T09:00:00Z' },
+        { path: 'snippets/patrol-fix.liquid', kind: 'added', updatedAt: '2026-10-12T09:00:00Z' },
+      ],
+      total: 2,
+      notChecked: 0,
+      watchingSince: '2026-10-01T09:00:00Z',
+    };
+    vi.mocked(api.mappings.shopifyEdits).mockResolvedValue(edits as never);
+    const wait = { timeout: 5000 };
+    const page = render(
+      <MemoryRouter initialEntries={['/mappings/m1']}>
+        <Routes>
+          <Route path="/mappings/:id" element={<MappingDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/sections\/cart\.liquid was edited/, {}, wait)).toBeInTheDocument();
+    expect(document.querySelector('s-banner[heading="2 files were edited directly in Shopify"]')).not.toBeNull();
+    expect(screen.getByText(/snippets\/patrol-fix\.liquid was added in Shopify/)).toBeInTheDocument();
+    expect(screen.getByText(/or the next sync will replace them/)).toBeInTheDocument();
+    page.unmount();
+
+    render(
+      <MemoryRouter>
+        <ThemeMapping />
+      </MemoryRouter>,
+    );
+    // Updates are waiting too, so the card shows both.
+    expect((await screen.findAllByText('2 files edited in Shopify', {}, wait)).length).toBeGreaterThan(0);
+    vi.mocked(api.mappings.shopifyEdits).mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null });
+  }, 15000);
 });
 
 describe('Changing the theme on the mapping page', () => {

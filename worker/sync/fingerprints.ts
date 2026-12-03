@@ -14,9 +14,9 @@
  * - Only files Theme Sync itself wrote, deleted or found identical are updated
  *   in the record. Other files keep their recorded checksum, so an edit made in
  *   Shopify to another file is never "forgiven" by an unrelated sync.
- * - A new record (first sync, or a theme that has none yet) leaves out files
- *   changed in Shopify after the theme's last sync, so they keep showing as
- *   changed.
+ * - A new record (first sync, or a theme that has none yet) marks files
+ *   changed in Shopify after the theme's last sync as changed (an empty
+ *   checksum), so they keep showing as edited.
  * - If the record cannot be updated, it is dropped: the app then falls back to
  *   comparing with GitHub (and warns about files it cannot compare), and the
  *   next sync starts a new record. A failure can cause extra warnings, never a
@@ -29,6 +29,9 @@ import { THEME_SYNC_MARKER_PATH } from '../../shared/theme-paths';
 import type { Database } from '../lib/database';
 import type { Logger } from '../lib/logger';
 import { getThemeFilesMetadata, listAllThemeFiles, type ShopifyGraphqlClient, type ThemeFileInfo } from '../lib/shopify-graphql';
+
+/** Recorded for a file already changed in Shopify when the record was started. */
+export const CHANGED_BEFORE_RECORD = '';
 
 export interface FingerprintRecord {
   /** Theme path → Shopify checksum. */
@@ -121,7 +124,7 @@ async function lastWriteTime(db: Database, shopId: string, themeId: string, exce
 
 /**
  * Starts a record from the theme as it is now. Files changed after Theme Sync last changed the theme
- * (Shopify's `updatedAt`) are left out, unless listed in `touched`, so they keep showing as changed.
+ * (Shopify's `updatedAt`) are marked as changed, unless listed in `touched`, so they keep showing as edited.
  * A theme Theme Sync never changed is recorded as it is.
  */
 export async function startFingerprints(
@@ -134,7 +137,9 @@ export async function startFingerprints(
   for (const file of listing) {
     if (file.filename === THEME_SYNC_MARKER_PATH || !file.checksumMd5) continue;
     const changedLater = !!since && !!file.updatedAt && Date.parse(file.updatedAt) > since.getTime();
-    if (input.touched?.has(file.filename) || !changedLater) files[file.filename] = file.checksumMd5;
+    // A file changed after the last sync is recorded with an empty checksum: it then shows as edited in
+    // Shopify (it can never match), until Theme Sync next writes or confirms it.
+    files[file.filename] = input.touched?.has(file.filename) || !changedLater ? file.checksumMd5 : CHANGED_BEFORE_RECORD;
   }
   const watchingSince = new Date();
   await saveFingerprints(deps.db, input.shopId, input.themeId, files, watchingSince);
