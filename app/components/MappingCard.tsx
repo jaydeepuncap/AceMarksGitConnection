@@ -101,7 +101,11 @@ export function MappingCard({
       </CardSection>
       <CardSection>
         <Stack direction="inline" gap="small-200" alignItems="center" justifyContent="space-between">
-          <Text color="subdued">{`Theme ID ${mapping.themeId.split('/').pop()} · mapped ${formatDate(mapping.createdAt)}`}</Text>
+          {theme?.isLive ? (
+            <Text tone="caution">Live theme: every sync changes your storefront. Link the branch to a copy instead.</Text>
+          ) : (
+            <Text color="subdued">{`Theme ID ${mapping.themeId.split('/').pop()} · mapped ${formatDate(mapping.createdAt)}`}</Text>
+          )}
           <Stack direction="inline" gap="small-100" alignItems="center">
             <Text type="strong">{next}</Text>
             <Icon type="chevron-right" />

@@ -599,3 +599,21 @@ describe('Patrol preview themes', () => {
     expect(options.map((o) => o.disabledReason)).toEqual(["can't be linked: Patrol preview", null]);
   });
 });
+
+describe('A mapped theme that became live', () => {
+  it('asks to duplicate it and link the branch to the copy', async () => {
+    const { api } = await import('../../app/lib/api-client');
+    const live = { id: 'gid://shopify/OnlineStoreTheme/1', numericId: '1', name: 'abc', role: 'MAIN', processing: false, processingFailed: false, isLive: true, writable: true };
+    vi.mocked(api.themes.list).mockResolvedValue([live] as never);
+    render(
+      <MemoryRouter initialEntries={['/mappings/m1']}>
+        <Routes>
+          <Route path="/mappings/:id" element={<MappingDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/every sync from main changes your storefront at once/, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText(/choose Duplicate, then use Change theme here/)).toBeInTheDocument();
+    expect(document.querySelector('s-banner[heading="This theme is live"]')).not.toBeNull();
+  }, 15000);
+});

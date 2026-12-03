@@ -200,6 +200,17 @@ export default function MappingDetail() {
             heading="The updates could not be prepared"
             onDismiss={syncAll.clearError}
           />
+          {theme?.isLive && (
+            <Banner
+              tone="warning"
+              heading="This theme is live"
+              secondaryActions={[{ label: 'Change theme', onClick: () => setDialog('change') }]}
+            >
+              <Paragraph>
+                {`${theme.name} is the theme customers see, so every sync from ${mapping.branch} changes your storefront at once. The safer routine: in Shopify, go to Online Store → Themes, open the "…" menu of ${theme.name}, choose Duplicate, then use Change theme here to link ${mapping.branch} to the copy.`}
+              </Paragraph>
+            </Banner>
+          )}
           {theme && isPatrolPreviewTheme(theme.name) && (
             <Banner
               tone="critical"

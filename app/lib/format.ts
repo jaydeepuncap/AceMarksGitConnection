@@ -35,7 +35,8 @@ export const FILE_STATUS_BADGE: Record<CommitFileStatus, { label: string; tone: 
 };
 
 export const THEME_ROLE_BADGE: Record<ThemeRole, { label: string; tone: Tone }> = {
-  MAIN: { label: 'Live', tone: 'success' },
+  // Amber: a branch linked to the live theme changes the storefront with every sync.
+  MAIN: { label: 'Live', tone: 'caution' },
   UNPUBLISHED: { label: 'Unpublished', tone: 'neutral' },
   DEVELOPMENT: { label: 'Development', tone: 'info' },
   DEMO: { label: 'Trial', tone: 'caution' },
