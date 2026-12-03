@@ -215,13 +215,30 @@ Navigation in the app: **Dashboard · Theme mapping · Themes · Sync history ·
 | ER-09 | Mobile width | Use each page at ≈ 390 px. | No horizontal scroll; tables switch to list layout; modals usable. |
 | ER-10 | Keyboard | Tab through a page and a modal. | All controls reachable; Esc closes modals; focus visible. |
 
+## 12a. Edits made in Shopify, Patrol and Undo (fixes of December 2026)
+
+Test store and an unpublished test theme only. "Edit in Shopify" means Online Store → Themes → … → Edit code, change a file, Save.
+
+| ID | Scenario | Steps | Expected |
+|---|---|---|---|
+| PE-01 | Edit, then normal sync | Sync once. Edit `sections/header.liquid` in Shopify. Push a commit that changes it; review the update. | Review shows "Files were edited directly in Shopify" with the file; Confirm stays disabled until "Replace these files…" is ticked. |
+| PE-02 | Edit, then Full sync | As PE-01, then Full sync tab → Review full sync. | Same warning with the file, even on a theme with 200+ files. Never "passed" while a file is unchecked. |
+| PE-03 | Edit after the review | Open a review (no edits). Before confirming, edit a listed file in Shopify. Confirm. | That file shows "Changed in Shopify after your review — not replaced"; the Shopify edit is still there; other files are written. |
+| PE-04 | Mapping page warning | Edit a file in Shopify, open Theme mapping and the mapping. | Card: "N files edited in Shopify" (amber). Mapping page: banner with the files and "copy into GitHub, or the next sync will replace them". Ignored files never appear. |
+| PE-05 | Patrol-style PR | Merge a GitHub PR that changes a section (as Patrol would). | Commit shows as **New**; mapping shows "1 update waiting"; nothing changes in the theme until a review is confirmed. |
+| PE-06 | Patrol preview theme | Duplicate the test theme and rename the copy "Patrol Preview Theme". Try to map a branch to it; rename the mapped test theme to it and try a review. | Picker shows "can't be linked: Patrol preview"; review refused with "This is a Patrol preview theme"; Undo of an earlier sync still works. |
+| PE-07 | Live theme warning | Map a branch to a theme, then publish that theme (test store only). Open the mapping. | Amber "This theme is live" banner with the duplicate-and-relink steps; Live badge amber. |
+| PE-08 | Undone commit | Sync a commit, Undo it. Open the Commits tab. Then review that commit again. | Commit shows "Undone <date> – don't reapply"; review shows "This applies changes that were undone" and needs the checkbox. |
+| PE-09 | Undo after a Shopify edit | Sync, then edit one of the synced files in Shopify, then Undo. | Undo stops: "Files were changed in Shopify after this sync" with the file, "Undo anyway" and "Cancel". |
+| PE-10 | Token expiry | Connect a GitHub token that expires in under 14 days. | Every page shows "The GitHub key expires in N days" with Open Settings; red once expired. |
+
 ## 13. Automated tests and release checklist
 
 | ID | Check | Command | Expected |
 |---|---|---|---|
-| AT-01 | Unit/integration tests | `npx vitest run` | All tests pass (171 at the time of writing). |
+| AT-01 | Unit/integration tests | `npx vitest run` | All tests pass (221 at the time of writing). |
 | AT-02 | Type check | `npx tsc --noEmit -p .` | No errors. |
 | AT-03 | Lint | `npx eslint app test worker` | No errors. |
 | AT-04 | Build | `npm run build` | Build succeeds. |
-| AT-05 | Migrations | `npm run db:migrate:remote` | 0003, 0004 and 0005 applied before deploying. |
+| AT-05 | Migrations | `npm run db:migrate:remote` | 0003, 0004, 0005 and 0007 (theme_file_fingerprints) applied before deploying. |
 | AT-06 | Smoke test after deploy | Run NAV-01, GH-01, MAP-05, CS-04, SH-02 on the deployed app. | All pass. |

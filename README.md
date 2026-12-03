@@ -434,6 +434,7 @@ Status codes: `400` validation, `401` session (with `X-Shopify-Retry-Invalid-Ses
 | `GET /api/health` | – | `{ status: "ok", time }` |
 | `GET /api/settings` | – | `{ shop, settings }` |
 | `PUT /api/settings` | `{ defaultRepository?, defaultBranch?, defaultThemeId?, syncPreferences?: { strategy?, allowDeletes?, themeRoot?, ignorePatterns? } }` | `{ shop, settings }`. The repository/branch are verified on GitHub and the theme in this shop. |
+| `GET /api/mappings/:id/shopify-edits` | – | `ShopifyEditsResponse`: files of the mapped theme changed in Shopify since Theme Sync last wrote them (ignored files left out) |
 | `GET /api/github/connection` | – | `{ connected, connection }` (never the token) |
 | `POST /api/github/connection` | `{ token, repository? }` | `201 { connected: true, connection }` |
 | `DELETE /api/github/connection` | – | `{ connected: false }` |
@@ -508,7 +509,9 @@ POST /api/sync
 - **The Contents API** raw media type supports files up to 100 MB. The app caps synced files at 10 MB.
 - **D1** allows 100 bound parameters per statement, so inserts are chunked. Very large plans (5000+ files) are rejected with guidance to narrow them.
 - **Worker limits.** One request never processes an unbounded sync: work runs in chunks via Queues, or via the `waitUntil` fallback with resume-on-poll.
-- **KV is eventually consistent.** It only caches immutable data (commit files by SHA) or data that may be briefly stale (theme list, 60 s). Writes always re-read the theme from Shopify.
+- **KV is eventually consistent.** It only caches immutable data (commit files by SHA) or data that may be briefly stale (theme list, 60 s). Writes always re-read the theme from Shopify. Backups are kept 31 days (Undo is offered for 30); Undo refuses to start if any changed file's backup is missing.
+- **Edits made in Shopify** are found by comparing Shopify's checksum of each theme file (`checksumMd5`) with the app's fingerprint record (`theme_file_fingerprints`, migration 0007). Shopify sends no webhook for theme file changes and does not say who edited a file, so the app checks when a mapping page opens, during every review, right before each file is written, and before Undo. A theme without a record (synced before 0007) falls back to comparing with GitHub and lists files it could not compare.
+- **Patrol preview themes** (name contains "patrol" and "preview", any case) can never be linked or synced; Undo still works.
 - **No automatic publishing**, and no writes outside the previewed plan.
 
 ---
