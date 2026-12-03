@@ -1,3 +1,4 @@
+import { currentShopDomain, redirectTopLevel } from '../lib/app-bridge';
 import { useNavigateHandler } from '../lib/hooks';
 import type { ApiClientError } from '../lib/api-client';
 import { Banner, Button, Paragraph, Text } from './ui';
@@ -8,6 +9,8 @@ const HINTS: Partial<Record<string, string>> = {
   GITHUB_ACCESS_DENIED: 'Give the token "Contents: Read-only" and "Metadata: Read-only" access to this repository.',
   GITHUB_NOT_FOUND: 'The repository, branch, commit or file was not found — or the token cannot see it.',
   GITHUB_RATE_LIMITED: 'GitHub rate limit reached. Wait a moment and try again.',
+  SHOPIFY_ACCESS_DENIED:
+    'Approve the access with Grant access, then try again. If Shopify shows no approval screen, the access scopes may not be set on the app yet (run shopify app deploy), or reinstall the app on this store.',
   THEME_WRITE_NOT_PERMITTED:
     'Shopify requires an approved theme-modification exemption (plus write_themes) before apps can edit theme files.',
   SHOPIFY_REAUTH_REQUIRED: 'Reload the app from Shopify Admin to re-authorize it.',
@@ -52,15 +55,29 @@ export function ErrorBanner({ error, heading = 'Something went wrong', onRetry, 
   const hint = code ? HINTS[code] : undefined;
   const needsSettings = code === 'GITHUB_NOT_CONNECTED' || code === 'GITHUB_AUTH_FAILED';
   const notice = code ? NOTICES[code] : undefined;
+  // Shopify refused for lack of access: which scopes the store granted vs. which the app needs.
+  const access =
+    code === 'SHOPIFY_ACCESS_DENIED'
+      ? ((error as ApiClientError).details as { grantedScopes?: string[]; requiredScopes?: string[] } | undefined)
+      : undefined;
+  const grantAccess = () => {
+    const shop = currentShopDomain();
+    redirectTopLevel(`/auth${shop ? `?shop=${encodeURIComponent(shop)}` : ''}`);
+  };
 
   return (
     <Banner
       tone={notice?.tone ?? 'critical'}
-      heading={notice?.heading ?? heading}
+      heading={code === 'SHOPIFY_ACCESS_DENIED' ? 'Shopify access needs approval' : (notice?.heading ?? heading)}
       dismissible={!!onDismiss}
       onDismiss={onDismiss}
     >
       <Paragraph>{error.message}</Paragraph>
+      {access && (
+        <Paragraph>
+          {`This store granted: ${access.grantedScopes?.length ? access.grantedScopes.join(', ') : 'no access'} · The app needs: ${access.requiredScopes?.join(', ') || 'read_themes, write_themes'}`}
+        </Paragraph>
+      )}
       {(notice?.hint ?? hint) && <Paragraph>{notice?.hint ?? hint}</Paragraph>}
       {requestId && !notice && (
         <Paragraph color="subdued">
@@ -70,6 +87,11 @@ export function ErrorBanner({ error, heading = 'Something went wrong', onRetry, 
       {onRetry && (
         <Button slot="secondary-actions" onClick={onRetry}>
           Try again
+        </Button>
+      )}
+      {code === 'SHOPIFY_ACCESS_DENIED' && (
+        <Button slot="secondary-actions" variant="primary" onClick={grantAccess}>
+          Grant access
         </Button>
       )}
       {needsSettings && (

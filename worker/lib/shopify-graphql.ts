@@ -49,6 +49,27 @@ interface GraphqlResponse<T> {
   extensions?: { cost?: { requestedQueryCost?: number; throttleStatus?: ThrottleStatus } };
 }
 
+/** Shopify's error text from a response body: `{"errors": "…"}`, `{"errors": [{message}]}` or plain text. */
+export function shopifyErrorText(body: string): string {
+  const text = body.trim();
+  if (!text) return '';
+  try {
+    const parsed = JSON.parse(text) as { errors?: unknown; error?: unknown };
+    const errors = parsed.errors ?? parsed.error;
+    if (typeof errors === 'string') return errors.slice(0, 600);
+    if (Array.isArray(errors)) {
+      return errors
+        .map((e) => (typeof e === 'string' ? e : (e as { message?: string })?.message ?? ''))
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 600);
+    }
+  } catch {
+    // not JSON
+  }
+  return text.startsWith('<') ? '' : text.slice(0, 600);
+}
+
 export class ShopifyGraphqlClient {
   private readonly endpoint: string;
 
@@ -90,7 +111,15 @@ export class ShopifyGraphqlClient {
         throw new ApiError(402, 'SHOPIFY_ERROR', 'This store is frozen or its plan does not allow this action');
       }
       if (response.status === 403) {
-        throw new ApiError(403, 'FORBIDDEN', 'The app is missing a required Shopify access scope');
+        // Shopify says why (e.g. "This action requires merchant approval for read_themes scope.").
+        const reason = shopifyErrorText(await response.text().catch(() => ''));
+        logger.warn('shopify.access_denied', { shop: this.shopDomain, status: 403, reason });
+        throw new ApiError(
+          403,
+          'SHOPIFY_ACCESS_DENIED',
+          reason ? `Shopify refused this request: ${reason}` : 'Shopify refused this request: the app is missing an access scope.',
+          { details: { reason } },
+        );
       }
       if (response.status === 423) throw new ApiError(423, 'SHOPIFY_ERROR', 'This store is locked');
       if (response.status === 429) {
@@ -120,6 +149,15 @@ export class ShopifyGraphqlClient {
       }
 
       const denied = errors.filter((e) => e.extensions?.code === 'ACCESS_DENIED');
+      // Reading (themes, files, shop) needs a scope the store did not grant; writing theme files can also
+      // be refused for the missing theme-modification exemption (below).
+      if (denied.length > 0 && !denied.some((e) => /themeFiles(Upsert|Delete)/.test(e.message))) {
+        const reason = [...new Set(denied.map((e) => e.message.trim()))].join(' ').slice(0, 600);
+        logger.warn('shopify.graphql_access_denied', { shop: this.shopDomain, errors: reason });
+        throw new ApiError(403, 'SHOPIFY_ACCESS_DENIED', `Shopify refused this request: ${reason}`, {
+          details: { reason },
+        });
+      }
       if (denied.length > 0) {
         // Include Shopify's own wording: it states whether a scope or the exemption is missing.
         const shopifySays = [...new Set(denied.map((e) => e.message.trim()))].join(' ').slice(0, 600);

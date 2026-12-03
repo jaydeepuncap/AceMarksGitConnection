@@ -43,19 +43,33 @@ export function isMissingTableError(err: unknown): boolean {
   return false;
 }
 
+/** Shopify refused for lack of access: add which scopes the store granted and which the app needs. */
+function withAccessDetails(err: ApiError, c: Context<AppEnv>): ApiError {
+  if (err.code !== 'SHOPIFY_ACCESS_DENIED') return err;
+  const list = (value: string | undefined) =>
+    (value ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const reason = (err.details as { reason?: string } | undefined)?.reason ?? '';
+  return new ApiError(403, 'SHOPIFY_ACCESS_DENIED', err.message, {
+    details: { reason, grantedScopes: list(c.get('auth')?.shop.scopes), requiredScopes: list(c.env?.SHOPIFY_SCOPES) },
+  });
+}
+
 export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
   const requestId = c.get('requestId');
   const logger = c.get('logger') ?? createLogger(c.env?.LOG_LEVEL);
 
   if (err instanceof ApiError) {
-    if (err.status >= 500) {
-      const cause = err.cause instanceof Error ? `${err.cause.name}: ${err.cause.message}` : err.cause;
-      logger.error('request.failed', { code: err.code, message: err.message, ...(cause ? { cause } : {}) });
-    }
-    else logger.warn('request.rejected', { code: err.code, status: err.status, message: err.message });
-    if (err.headers) for (const [k, v] of Object.entries(err.headers)) c.header(k, v);
-    if (err.retryAfter !== undefined) c.header('Retry-After', String(err.retryAfter));
-    return c.json(errorBody(err, requestId), err.status);
+    const apiErr = withAccessDetails(err, c);
+    if (apiErr.status >= 500) {
+      const cause = apiErr.cause instanceof Error ? `${apiErr.cause.name}: ${apiErr.cause.message}` : apiErr.cause;
+      logger.error('request.failed', { code: apiErr.code, message: apiErr.message, ...(cause ? { cause } : {}) });
+    } else logger.warn('request.rejected', { code: apiErr.code, status: apiErr.status, message: apiErr.message });
+    if (apiErr.headers) for (const [k, v] of Object.entries(apiErr.headers)) c.header(k, v);
+    if (apiErr.retryAfter !== undefined) c.header('Retry-After', String(apiErr.retryAfter));
+    return c.json(errorBody(apiErr, requestId), apiErr.status);
   }
 
   if (err instanceof HTTPException) {
