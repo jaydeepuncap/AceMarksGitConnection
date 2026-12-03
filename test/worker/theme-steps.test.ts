@@ -349,6 +349,56 @@ describe('updating a theme, step by step', () => {
     });
   });
 
+  describe('undone commits', () => {
+    const commitList = async () =>
+      (await api<CommitsResponse>('GET', `/api/commits?branch=main&themeId=${encodeURIComponent(THEME_DEV.id)}`)).body.data.items;
+    const undo = async (syncId: string) => {
+      let status = 202;
+      for (let i = 0; i < 10 && status === 202; i++) status = (await api('POST', `/api/sync/history/${syncId}/restore`, {})).status;
+      expect(status).toBe(200);
+    };
+
+    it('are labelled, and applying them again needs an explicit OK', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { preview: second } = await sync(C3, { strategy: 'since_last_sync', allowDeletes: true });
+      await undo(second.syncId);
+
+      const list = await commitList();
+      expect(list.map((c) => [c.sha, c.syncStatus, !!c.undoneAt])).toEqual([
+        [C3, 'new', true],
+        [C2, 'new', true],
+        [C1, 'last_synced', false],
+      ]);
+
+      const review = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C3, themeId: THEME_DEV.id, branch: 'main', strategy: 'since_last_sync', allowDeletes: true })).body.data;
+      expect(review.checks.undoneCommits?.map((u) => u.sha)).toEqual([C2, C3]);
+      const refused = await api('POST', '/api/sync', { syncId: review.syncId, confirm: true });
+      expect(refused.status).toBe(422);
+      expect(refused.body.error.code).toBe('UNDONE_COMMITS_INCLUDED');
+      expect((await api('POST', '/api/sync', { syncId: review.syncId, confirm: true, reapplyUndone: true })).status).toBe(202);
+      await drain();
+      // Applied again on purpose: no longer labelled.
+      expect((await commitList()).map((c) => [c.syncStatus, !!c.undoneAt])).toEqual([
+        ['last_synced', false],
+        ['added', false],
+        ['added', false],
+      ]);
+    });
+
+    it('a full sync warns about every undone commit of the branch', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { preview: second } = await sync(C2, { strategy: 'commit_changes' });
+      await undo(second.syncId);
+      const review = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C3, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
+      expect(review.checks.undoneCommits?.map((u) => u.sha)).toEqual([C2]);
+      // Another commit only: no warning.
+      const other = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C3, themeId: THEME_DEV.id, branch: 'main', strategy: 'commit_changes' })).body.data;
+      expect(other.checks.undoneCommits).toEqual([]);
+    });
+  });
+
   describe('Patrol preview themes', () => {
     const rename = (name: string) => {
       w.themes[0]!.name = name;

@@ -27,6 +27,7 @@ export type ApiErrorCode =
   | 'THEME_WRITE_NOT_PERMITTED'
   | 'THEME_NOT_WRITABLE'
   | 'PATROL_PREVIEW_THEME'
+  | 'UNDONE_COMMITS_INCLUDED'
   | 'PREVIEW_EXPIRED'
   | 'LIVE_THEME_CONFIRMATION_REQUIRED'
   | 'CODE_ERRORS'
@@ -224,6 +225,8 @@ export type CommitSyncStatus = 'new' | 'last_synced' | 'added';
 
 export interface CommitListItem extends CommitSummary {
   syncStatus: CommitSyncStatus | null;
+  /** When a sync of this commit to the theme was undone (and no later sync applied it); else null. */
+  undoneAt?: string | null;
 }
 
 export interface CommitsResponse extends Paginated<CommitListItem> {
@@ -379,6 +382,20 @@ export interface SyncChecks {
      */
     notChecked?: { count: number; paths: string[] };
   };
+  /**
+   * Commits this sync would apply again although an earlier sync of them to this theme was undone
+   * (and no later sync applied them). Confirming needs `reapplyUndone: true`. For a full sync: every
+   * undone commit of the branch, as a full sync applies the branch as a whole. Absent on older reviews.
+   */
+  undoneCommits?: UndoneCommit[];
+}
+
+export interface UndoneCommit {
+  sha: string;
+  shortSha: string;
+  message: string;
+  /** When the sync that applied it was undone. */
+  undoneAt: string;
 }
 
 export interface IncludedCommit {
@@ -417,6 +434,8 @@ export interface ConfirmSyncRequest {
   confirmThemeName?: string;
   /** Replace files that were edited directly in Shopify since the last sync. */
   acceptDirectEdits?: boolean;
+  /** Apply commits again whose earlier sync was undone (see SyncChecks.undoneCommits). */
+  reapplyUndone?: boolean;
 }
 
 export interface RetrySyncRequest {

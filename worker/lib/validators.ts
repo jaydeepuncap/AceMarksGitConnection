@@ -223,6 +223,7 @@ export const confirmSyncSchema = z
     confirmLiveTheme: z.boolean().optional(),
     confirmThemeName: z.string().max(200).optional(),
     acceptDirectEdits: z.boolean().optional(),
+    reapplyUndone: z.boolean().optional(),
   })
   .strict();
 

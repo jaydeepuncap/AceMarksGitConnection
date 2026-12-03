@@ -129,6 +129,7 @@ export default function MappingDetail() {
     confirmLiveTheme?: boolean;
     confirmThemeName?: string;
     acceptDirectEdits?: boolean;
+    reapplyUndone?: boolean;
   }) => {
     if (!preview) return;
     const run = await confirmSync.run({ syncId: preview.syncId, confirm: true, ...confirmation });

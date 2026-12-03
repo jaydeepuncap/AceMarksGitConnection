@@ -202,6 +202,7 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
     confirmLiveTheme?: boolean;
     confirmThemeName?: string;
     acceptDirectEdits?: boolean;
+    reapplyUndone?: boolean;
   }) => {
     if (!preview) return;
     const started = await rerunConfirm.run({ syncId: preview.syncId, confirm: true, ...confirmation });

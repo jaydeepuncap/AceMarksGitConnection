@@ -230,6 +230,15 @@ export const syncRoutes = new Hono<AppEnv>()
         { details: { files: checks.directEdits.files, notChecked: checks.directEdits.notChecked ?? null } },
       );
     }
+    if ((checks?.undoneCommits?.length ?? 0) > 0 && body.reapplyUndone !== true) {
+      const list = checks!.undoneCommits!.map((u) => u.shortSha).join(', ');
+      throw new ApiError(
+        422,
+        'UNDONE_COMMITS_INCLUDED',
+        `This sync applies ${list} again, which was undone on this theme. Confirm that it should be applied again.`,
+        { details: { commits: checks!.undoneCommits } },
+      );
+    }
 
     const { isLive } = await assertWriteAllowed(c, run, body, { revalidateSource: true });
 

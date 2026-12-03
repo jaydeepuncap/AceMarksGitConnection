@@ -37,7 +37,7 @@ import {
   repoPathToThemePath,
   validateThemePath,
 } from '../../shared/theme-paths';
-import { createSyncPreview, type Database, type NewSyncOperation } from '../lib/database';
+import { createSyncPreview, undoneCommits, type Database, type NewSyncOperation } from '../lib/database';
 import { GITHUB_MAX_COMMIT_FILES, type GitHubClient } from '../lib/github-client';
 import type { Logger } from '../lib/logger';
 import { ApiError } from '../lib/response';
@@ -713,7 +713,16 @@ export async function buildSyncPreview(
     detectDirectEdits(github, input, baseFiles, ops, existing, record),
   ]);
   if (code.filesDeferred > 0) warnings.push(`${code.filesDeferred} more file(s) are checked for code errors as they are applied.`);
-  const checks: SyncChecks = { code, directEdits };
+  // Commits whose earlier sync to this theme was undone: applying them again needs an explicit OK.
+  const undone = await undoneCommits(db, input.shopId, theme.id, input.branch);
+  const reapplied =
+    strategy === 'full_snapshot'
+      ? [...undone.values()]
+      : commitsIncluded
+          .filter((c) => !c.message.startsWith('Undo: '))
+          .map((c) => undone.get(c.sha.toLowerCase()))
+          .filter((c): c is NonNullable<typeof c> => !!c);
+  const checks: SyncChecks = { code, directEdits, undoneCommits: reapplied.slice(0, 50) };
 
   const summary = {
     creates: ops.filter((op) => op.action === 'upsert' && !op.existsInTheme).length,

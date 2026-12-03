@@ -323,6 +323,47 @@ describe('Review before a full sync', () => {
     fireEvent(replace, new Event('change', { bubbles: true }));
     await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
   });
+
+  it('asks before applying a commit again that was undone', async () => {
+    const { ConfirmSyncModal } = await import('../../app/components/ConfirmSyncModal');
+    const onConfirm = vi.fn();
+    const preview = {
+      syncId: 's3',
+      expiresAt: '2026-12-03T12:00:00Z',
+      base: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', message: 'Previous update' },
+      commitsIncluded: [{ sha: 'c'.repeat(40), shortSha: 'ccccccc', message: 'New cart drawer' }],
+      conflicts: [],
+      repository: 'acme/theme',
+      branch: 'main',
+      commit: { sha: 'c'.repeat(40), message: 'New cart drawer' },
+      theme: { id: 'gid://shopify/OnlineStoreTheme/1', numericId: '1', name: 'Copy of Dawn', role: 'UNPUBLISHED', isLive: false, writable: true },
+      strategy: 'since_last_sync',
+      requiresLiveConfirmation: false,
+      summary: { creates: 0, updates: 2, deletes: 0, skipped: 0, ignored: 0, total: 2 },
+      warnings: [],
+      checks: {
+        code: { status: 'passed', filesChecked: 2, filesDeferred: 0, issues: [] },
+        directEdits: { status: 'passed', files: [], note: null, notChecked: { count: 0, paths: [] } },
+        undoneCommits: [{ sha: 'c'.repeat(40), shortSha: 'ccccccc', message: 'New cart drawer', undoneAt: '2026-12-02T10:00:00Z' }],
+      },
+      operations: [],
+    };
+    const { container } = wrap(
+      <ConfirmSyncModal open preview={preview as never} submitting={false} error={null} onClose={() => undefined} onConfirm={onConfirm} />,
+    );
+    expect(container.querySelector('s-banner[heading="This applies changes that were undone"]')).not.toBeNull();
+    expect(container.textContent).toContain('ccccccc New cart drawer — undone on');
+    const confirm = container.querySelector('s-button[slot="primary-action"]')! as HTMLElement;
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    const ack = [...container.querySelectorAll('s-checkbox')].find(
+      (c) => c.getAttribute('label') === 'I know this was undone and want to apply it again',
+    ) as HTMLElement & { checked?: boolean };
+    ack.checked = true;
+    fireEvent(ack, new Event('change', { bubbles: true }));
+    await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ reapplyUndone: true });
+  });
 });
 
 describe('directEditText', () => {

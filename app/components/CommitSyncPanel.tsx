@@ -416,11 +416,16 @@ export function CommitSyncPanel({
                 </Button>
               </IndexTableCell>
               <IndexTableCell>
-                {commit.syncStatus ? (
-                  <Badge tone={COMMIT_STATUS[commit.syncStatus].tone}>{COMMIT_STATUS[commit.syncStatus].label}</Badge>
-                ) : (
-                  <Text color="subdued">—</Text>
-                )}
+                <Stack direction="inline" gap="small-200" alignItems="center">
+                  {commit.syncStatus ? (
+                    <Badge tone={COMMIT_STATUS[commit.syncStatus].tone}>{COMMIT_STATUS[commit.syncStatus].label}</Badge>
+                  ) : (
+                    <Text color="subdued">—</Text>
+                  )}
+                  {commit.undoneAt && (
+                    <Badge tone="warning">{`Undone ${formatDate(commit.undoneAt)} – don't reapply`}</Badge>
+                  )}
+                </Stack>
               </IndexTableCell>
             </IndexTableRow>
           );
@@ -444,6 +449,12 @@ export function CommitSyncPanel({
           <Badge tone="neutral">Added</Badge>
           <Text color="subdued">already in the theme</Text>
         </Stack>
+        {listed.some((c) => c.undoneAt) && (
+          <Stack direction="inline" gap="small-200" alignItems="center">
+            <Badge tone="warning">Undone</Badge>
+            <Text color="subdued">taken back out with Undo; the review asks before applying it again</Text>
+          </Stack>
+        )}
       </Stack>
 
       <Modal
