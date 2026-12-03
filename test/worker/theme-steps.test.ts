@@ -399,6 +399,36 @@ describe('updating a theme, step by step', () => {
     });
   });
 
+  describe('safer Undo', () => {
+    it('refuses to put back only part of a sync when a backup is missing, changing nothing', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { preview: second } = await sync(C3, { strategy: 'since_last_sync', allowDeletes: true });
+      const before = new Map([...w.theme].map(([k, v]) => [k, v.value]));
+      const key = [...t.kv.store.keys()].find((k) => k.includes(second.syncId) && k.endsWith('sections/cart.liquid'))!;
+      const saved = (await t.kv.get(key))!;
+      await t.kv.delete(key); // e.g. expired
+      const res = await api<unknown>('POST', `/api/sync/history/${second.syncId}/restore`, {});
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('BACKUP_INCOMPLETE');
+      expect(new Map([...w.theme].map(([k, v]) => [k, v.value]))).toEqual(before);
+      // The sync can still be undone later once the backup is there again (nothing was claimed for good).
+      const detail = (await api<SyncRunDetail>('GET', `/api/sync/history/${second.syncId}`)).body.data;
+      expect(detail.canRestore).toBe(true);
+      await t.kv.put(key, saved);
+      let status = 202;
+      for (let i = 0; i < 10 && status === 202; i++) status = (await api('POST', `/api/sync/history/${second.syncId}/restore`, {})).status;
+      expect(status).toBe(200);
+      expect(w.theme.get('sections/cart.liquid')!.value).toBe(F1['sections/cart.liquid']);
+    });
+
+    it('keeps backups one day longer than Undo is offered', async () => {
+      const { BACKUP_TTL_SECONDS } = await import('../../worker/sync/executor');
+      const { BACKUP_DAYS } = await import('../../worker/lib/database');
+      expect(BACKUP_TTL_SECONDS).toBe((BACKUP_DAYS + 1) * 24 * 60 * 60);
+    });
+  });
+
   describe('Patrol preview themes', () => {
     const rename = (name: string) => {
       w.themes[0]!.name = name;

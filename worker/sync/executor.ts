@@ -137,7 +137,11 @@ async function fetchVerifiedContent(
   return bytes;
 }
 
-export const BACKUP_TTL_SECONDS = 30 * 24 * 60 * 60;
+/**
+ * Backups live one day longer than Undo is offered (BACKUP_DAYS = 30), so a backup cannot expire
+ * while an Undo started on day 30 is still running.
+ */
+export const BACKUP_TTL_SECONDS = 31 * 24 * 60 * 60;
 export const backupKey = (shopId: string, syncId: string, path: string) => `backup:${shopId}:${syncId}:${path}`;
 
 /**
