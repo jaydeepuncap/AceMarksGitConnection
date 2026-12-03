@@ -231,6 +231,8 @@ export const retrySyncSchema = z
   .object({
     confirmLiveTheme: z.boolean().optional(),
     confirmThemeName: z.string().max(200).optional(),
+    /** Undo only: replace files changed in Shopify after the sync. */
+    acceptDirectEdits: z.boolean().optional(),
   })
   .strict();
 

@@ -442,6 +442,8 @@ export interface ConfirmSyncRequest {
 export interface RetrySyncRequest {
   confirmLiveTheme?: boolean;
   confirmThemeName?: string;
+  /** Undo only: put back files that were changed in Shopify after the sync too. */
+  acceptDirectEdits?: boolean;
 }
 
 export interface SyncRun {

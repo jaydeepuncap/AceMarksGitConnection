@@ -422,6 +422,24 @@ describe('updating a theme, step by step', () => {
       expect(w.theme.get('sections/cart.liquid')!.value).toBe(F1['sections/cart.liquid']);
     });
 
+    it('asks before Undo replaces a file changed in Shopify after the sync', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { preview: second } = await sync(C3, { strategy: 'since_last_sync', allowDeletes: true });
+      w.theme.set('sections/cart.liquid', { value: '<accessibility fix after the sync>', updatedAt: '2026-10-20T09:00:00Z' });
+      const refused = await api<unknown>('POST', `/api/sync/history/${second.syncId}/restore`, {});
+      expect(refused.status).toBe(422);
+      expect(refused.body.error.code).toBe('DIRECT_EDITS_FOUND');
+      expect(w.theme.get('sections/cart.liquid')!.value).toBe('<accessibility fix after the sync>');
+
+      let status = 202;
+      for (let i = 0; i < 10 && status === 202; i++) {
+        status = (await api('POST', `/api/sync/history/${second.syncId}/restore`, { acceptDirectEdits: true })).status;
+      }
+      expect(status).toBe(200);
+      expect(w.theme.get('sections/cart.liquid')!.value).toBe(F1['sections/cart.liquid']);
+    });
+
     it('keeps backups one day longer than Undo is offered', async () => {
       const { BACKUP_TTL_SECONDS } = await import('../../worker/sync/executor');
       const { BACKUP_DAYS } = await import('../../worker/lib/database');

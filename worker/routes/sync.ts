@@ -40,7 +40,7 @@ import {
   type Database,
 } from '../lib/database';
 import { ApiError, ok } from '../lib/response';
-import { getTheme } from '../lib/shopify-graphql';
+import { getTheme, getThemeFilesMetadata } from '../lib/shopify-graphql';
 import { isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import {
   confirmSyncSchema,
@@ -57,7 +57,7 @@ import { rateLimit } from '../middleware/error-handler';
 import { dispatchSync, STALE_RUN_MS } from '../sync/dispatch';
 import { buildSyncPreview } from '../sync/planner';
 import { restoreBackup } from '../sync/restore';
-import { recordTouchedFiles } from '../sync/fingerprints';
+import { compareWithRecord, getFingerprints, recordTouchedFiles } from '../sync/fingerprints';
 import { rewriteThemeSyncMarker } from '../sync/theme-state';
 import { previewDownloadBudget, subrequestBudget } from '../lib/limits';
 
@@ -360,6 +360,27 @@ export const syncRoutes = new Hono<AppEnv>()
       );
     }
     await assertWriteAllowed(c, run, body, { undo: true });
+    // Before the first file: Undo puts back the version from before the sync, so a file changed in
+    // Shopify since (for example an accessibility fix) would be lost. Ask first. Themes without a
+    // fingerprint record cannot be checked.
+    // Once an Undo has started writing, files it already put back differ from the record: not edits.
+    const startedAlready = (run.options as { restoreStarted?: unknown } | null)?.restoreStarted === true;
+    if (!startedAlready && body.acceptDirectEdits !== true) {
+      const record = await getFingerprints(db, shop.id, run.themeId);
+      if (record) {
+        const paths = (await listSyncOperations(db, shop.id, id)).filter((op) => op.status === 'succeeded').map((op) => op.path);
+        const current = await getThemeFilesMetadata(await adminClient(c), run.themeId, paths);
+        const { changes } = compareWithRecord(record.files, current, paths);
+        if (changes.length > 0) {
+          throw new ApiError(
+            422,
+            'DIRECT_EDITS_FOUND',
+            `${changes.length} file(s) this sync changed were changed again in Shopify since. Undo would replace them with the version from before the sync. Copy the Shopify change into GitHub first, or confirm that they may be replaced.`,
+            { details: { files: changes.slice(0, 50) } },
+          );
+        }
+      }
+    }
     const claimed = await claimRestore(db, shop.id, id);
     if (!claimed) throw new ApiError(409, 'CONFLICT', 'This backup is already being restored; refresh in a moment');
 
@@ -378,6 +399,8 @@ export const syncRoutes = new Hono<AppEnv>()
       await mergeRunOptions(db, shop.id, id, { restoring: null });
       throw err;
     }
+    // From here files may have been put back (see the Shopify-edit check above).
+    if (!startedAlready) await mergeRunOptions(db, shop.id, id, { restoreStarted: true });
     if (result.failed.length > 0) {
       // The step is repeated from the same file on the next try.
       await mergeRunOptions(db, shop.id, id, { restoring: null, restoreFailed: result.failed.slice(0, 50) });

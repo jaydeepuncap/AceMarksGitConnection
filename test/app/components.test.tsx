@@ -22,7 +22,7 @@ vi.mock('../../app/lib/api-client', async (importOriginal) => {
       },
       themes: { list: vi.fn().mockResolvedValue([]) },
       mappings: { list: vi.fn().mockResolvedValue({ items: [] }), shopifyEdits: vi.fn().mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null }) },
-      sync: { history: vi.fn(), get: vi.fn(), retry: vi.fn() },
+      sync: { history: vi.fn(), get: vi.fn(), retry: vi.fn(), restore: vi.fn() },
     },
   };
 });
@@ -94,56 +94,58 @@ describe('loading and error states', () => {
   });
 });
 
+const DETAIL = {
+  id: 'a237643b-25d7-43af-a214-5266c0a5226d',
+  repository: 'acme/theme',
+  branch: 'UI-chages',
+  commitSha: 'd818759' + '0'.repeat(33),
+  commitMessage: 'Fix the upload issue',
+  themeId: 'gid://shopify/OnlineStoreTheme/190367367473',
+  themeName: 'Copy of Dawn',
+  themeRole: 'UNPUBLISHED',
+  strategy: 'selected_commits',
+  status: 'succeeded',
+  filesChanged: 1,
+  filesSucceeded: 1,
+  filesFailed: 0,
+  filesSkipped: 0,
+  filesIgnored: 0,
+  errorDetails: null,
+  attempt: 1,
+  initiatedAt: '2026-11-19T10:59:03Z',
+  startedAt: '2026-11-19T10:59:03Z',
+  completedAt: '2026-11-19T10:59:06Z',
+  canRetry: false,
+  baseSha: '5e41c63' + '0'.repeat(33),
+  commitsIncluded: [
+    { sha: '2b69c0d' + '0'.repeat(33), shortSha: '2b69c0d', message: 'Add the slide show section' },
+    { sha: 'd818759' + '0'.repeat(33), shortSha: 'd818759', message: 'Fix the upload issue' },
+  ],
+  backedUp: 1,
+  allowDeletes: false,
+  canRestore: false,
+  restoredAt: null,
+  restoredFiles: 0,
+  operations: [
+    {
+      id: 'op1',
+      path: 'sections/review-slide-show.liquid',
+      action: 'upsert',
+      status: 'succeeded',
+      changeType: 'modified',
+      previousPath: null,
+      skipReason: null,
+      sourceCommitSha: 'd818759' + '0'.repeat(33),
+      attempts: 1,
+      lastAttemptAt: null,
+      failure: null,
+    },
+  ],
+};
+
 describe('pages', () => {
   it('Sync details shows the result, counts, included commits and files', async () => {
-    (api.sync.get as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
-      id: 'a237643b-25d7-43af-a214-5266c0a5226d',
-      repository: 'acme/theme',
-      branch: 'UI-chages',
-      commitSha: 'd818759' + '0'.repeat(33),
-      commitMessage: 'Fix the upload issue',
-      themeId: 'gid://shopify/OnlineStoreTheme/190367367473',
-      themeName: 'Copy of Dawn',
-      themeRole: 'UNPUBLISHED',
-      strategy: 'selected_commits',
-      status: 'succeeded',
-      filesChanged: 1,
-      filesSucceeded: 1,
-      filesFailed: 0,
-      filesSkipped: 0,
-      filesIgnored: 0,
-      errorDetails: null,
-      attempt: 1,
-      initiatedAt: '2026-11-19T10:59:03Z',
-      startedAt: '2026-11-19T10:59:03Z',
-      completedAt: '2026-11-19T10:59:06Z',
-      canRetry: false,
-      baseSha: '5e41c63' + '0'.repeat(33),
-      commitsIncluded: [
-        { sha: '2b69c0d' + '0'.repeat(33), shortSha: '2b69c0d', message: 'Add the slide show section' },
-        { sha: 'd818759' + '0'.repeat(33), shortSha: 'd818759', message: 'Fix the upload issue' },
-      ],
-      backedUp: 1,
-      allowDeletes: false,
-      canRestore: false,
-      restoredAt: null,
-      restoredFiles: 0,
-      operations: [
-        {
-          id: 'op1',
-          path: 'sections/review-slide-show.liquid',
-          action: 'upsert',
-          status: 'succeeded',
-          changeType: 'modified',
-          previousPath: null,
-          skipReason: null,
-          sourceCommitSha: 'd818759' + '0'.repeat(33),
-          attempts: 1,
-          lastAttemptAt: null,
-          failure: null,
-        },
-      ],
-    });
+    (api.sync.get as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(DETAIL);
     const { container } = wrap(<SyncHistory />, '/sync-history?id=a237643b-25d7-43af-a214-5266c0a5226d');
     expect(await screen.findByText('Update complete', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText('Copy of Dawn is now on d818759 · Fix the upload issue.')).toBeInTheDocument();
@@ -159,6 +161,27 @@ describe('pages', () => {
     expect(await screen.findByText('Job ID')).toBeInTheDocument();
     expect(container.querySelector('s-button[href="shopify://admin/themes/190367367473/editor"]')).not.toBeNull();
   });
+
+  it('Undo shows files changed in Shopify after the sync and offers "Undo anyway"', async () => {
+    const syncGet = api.sync.get as unknown as ReturnType<typeof vi.fn>;
+    const base = DETAIL;
+    syncGet.mockResolvedValue({ ...base, canRestore: true });
+    const restore = api.sync.restore as unknown as ReturnType<typeof vi.fn>;
+    restore.mockRejectedValueOnce(
+      new ApiClientError(422, 'DIRECT_EDITS_FOUND', '1 file(s) were changed again in Shopify since.', {
+        files: [{ path: 'sections/review-slide-show.liquid', kind: 'edited', updatedAt: '2026-11-20T09:00:00Z' }],
+      }),
+    );
+    restore.mockResolvedValueOnce({ ...base, status: 'succeeded', canRestore: false, restoredAt: '2026-11-21T09:00:00Z' });
+    const { container } = wrap(<SyncHistory />, '/sync-history?id=a237643b-25d7-43af-a214-5266c0a5226d');
+    fireEvent.click(await screen.findByText('Undo this sync', {}, { timeout: 5000 }));
+    const confirm = [...container.querySelectorAll('s-button[slot="primary-action"]')].find((b) => b.textContent === 'Undo sync')!;
+    fireEvent.click(confirm);
+    await waitFor(() => expect(container.querySelector('s-banner[heading="Files were changed in Shopify after this sync"]')).not.toBeNull());
+    expect(screen.getByText(/sections\/review-slide-show\.liquid was edited/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Undo anyway'));
+    await waitFor(() => expect(restore).toHaveBeenLastCalledWith('a237643b-25d7-43af-a214-5266c0a5226d', { acceptDirectEdits: true }));
+  }, 15000);
 
   it('Sync history shows a message instead of an empty table', async () => {
     mocked.sync.history.mockResolvedValueOnce({ items: [], page: 1, perPage: 20, hasNextPage: false });
