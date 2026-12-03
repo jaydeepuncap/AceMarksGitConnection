@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import { AppLayout } from '../components/AppLayout';
 import { COMMITS_PER_PAGE, CommitSyncPanel } from '../components/CommitSyncPanel';
 import { ConfirmSyncModal, directEditText } from '../components/ConfirmSyncModal';
@@ -199,6 +200,15 @@ export default function MappingDetail() {
             heading="The updates could not be prepared"
             onDismiss={syncAll.clearError}
           />
+          {theme && isPatrolPreviewTheme(theme.name) && (
+            <Banner
+              tone="critical"
+              heading="Syncing is blocked for this theme"
+              secondaryActions={[{ label: 'Change theme', onClick: () => setDialog('change') }]}
+            >
+              <Paragraph>{`${theme.name} ${PATROL_PREVIEW_MESSAGE} Undo of an earlier sync still works.`}</Paragraph>
+            </Banner>
+          )}
           {edited > 0 && edits.data && (
             <Banner
               tone="warning"

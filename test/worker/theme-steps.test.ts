@@ -90,11 +90,13 @@ function world() {
     }
     return undefined;
   });
+  // Copies, so a test can rename a theme.
+  const themes = [{ ...THEME_DEV }, { ...THEME_LIVE }];
   const node = (n: string) => ({ filename: n, size: String(theme.get(n)!.value.length), checksumMd5: md5(theme.get(n)!.value), updatedAt: theme.get(n)!.updatedAt });
   mock.on(
     graphqlHandler({
-      AceTheme: (v) => ({ theme: [THEME_DEV, THEME_LIVE].find((t) => t.id === v.id) ?? null }),
-      AceThemes: () => ({ themes: { nodes: [THEME_DEV, THEME_LIVE], pageInfo: { hasNextPage: false, endCursor: null } } }),
+      AceTheme: (v) => ({ theme: themes.find((t) => t.id === v.id) ?? null }),
+      AceThemes: () => ({ themes: { nodes: themes, pageInfo: { hasNextPage: false, endCursor: null } } }),
       AceThemeFiles: (v) => ({
         theme: {
           id: v.id,
@@ -118,7 +120,7 @@ function world() {
     }),
   );
   mock.on(githubRepoHandler());
-  return { theme, upserts, history, mock };
+  return { theme, themes, upserts, history, mock };
 }
 
 describe('updating a theme, step by step', () => {
@@ -344,6 +346,54 @@ describe('updating a theme, step by step', () => {
       const failing = { request: async () => { throw new Error('Shopify unavailable'); } } as never;
       await recordTouchedFiles({ db, admin: failing, logger: createLogger('error') }, { shopId, themeId: THEME_DEV.id, paths: ['sections/cart.liquid'] });
       expect(await getFingerprints(db, shopId, THEME_DEV.id)).toBeNull();
+    });
+  });
+
+  describe('Patrol preview themes', () => {
+    const rename = (name: string) => {
+      w.themes[0]!.name = name;
+    };
+    it('are never previewed, synced or linked; Undo of an earlier sync still works', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const { preview: first } = await sync(C3, { strategy: 'since_last_sync', allowDeletes: true });
+      // A review made before the theme became Patrol's preview theme cannot be confirmed.
+      const waiting = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C3, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' })).body.data;
+      rename('Dawn - Patrol Preview Theme');
+
+      const preview = await api('POST', '/api/sync/preview', { commitSha: C3, themeId: THEME_DEV.id, branch: 'main', strategy: 'full_snapshot' });
+      expect(preview.status).toBe(409);
+      expect(preview.body.error.code).toBe('PATROL_PREVIEW_THEME');
+      expect((await api('POST', '/api/sync', { syncId: waiting.syncId, confirm: true })).body.error.code).toBe('PATROL_PREVIEW_THEME');
+
+      const mappingId = (await api<ThemeMappingsResponse>('GET', '/api/mappings')).body.data.items[0]!.id;
+      await api('DELETE', `/api/mappings/${mappingId}`, { confirm: true });
+      const link = await api('POST', '/api/mappings', { branch: 'main', themeId: THEME_DEV.id });
+      expect(link.body.error.code).toBe('PATROL_PREVIEW_THEME');
+
+      // Case does not matter; "patrol" alone (e.g. "Patrol fixes") is not blocked.
+      rename('PATROL preview');
+      expect((await api('POST', '/api/mappings', { branch: 'main', themeId: THEME_DEV.id })).body.error.code).toBe('PATROL_PREVIEW_THEME');
+      rename('Patrol fixes');
+      expect((await api('POST', '/api/mappings', { branch: 'main', themeId: THEME_DEV.id })).status).toBe(201);
+
+      rename('Patrol Preview Theme');
+      let res = { status: 202, body: {} as { error?: { code: string } } };
+      for (let i = 0; i < 10 && res.status === 202; i++) res = await api('POST', `/api/sync/history/${first.syncId}/restore`, {});
+      expect(res.body.error).toBeUndefined();
+      expect(res.status).toBe(200);
+    });
+
+    it('a theme renamed after the sync was confirmed is not written', async () => {
+      await setup();
+      await sync(C1, { strategy: 'commit_changes' });
+      const preview = (await api<SyncPreview>('POST', '/api/sync/preview', { commitSha: C2, themeId: THEME_DEV.id, branch: 'main', strategy: 'since_last_sync' })).body.data;
+      expect((await api('POST', '/api/sync', { syncId: preview.syncId, confirm: true })).status).toBe(202);
+      rename('Patrol Preview Theme');
+      await drain();
+      expect(w.theme.has('snippets/size-chart.liquid')).toBe(false);
+      const detail = (await api<SyncRunDetail>('GET', `/api/sync/history/${preview.syncId}`)).body.data;
+      expect(detail.status).toBe('failed');
     });
   });
 

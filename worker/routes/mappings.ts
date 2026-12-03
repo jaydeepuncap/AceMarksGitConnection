@@ -12,7 +12,7 @@
  */
 import { Hono, type Context } from 'hono';
 import type { ShopifyEditsResponse, ThemeMapping, ThemeMappingsResponse } from '../../shared/api-types';
-import { isIgnored } from '../../shared/theme-paths';
+import { isIgnored, isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import type { ThemeMappingRow } from '../../drizzle/schema';
 import type { AppEnv } from '../env';
 import { adminClient, githubClient, resolveRepository } from '../lib/clients';
@@ -61,6 +61,7 @@ async function verifyTarget(
   if (!theme.writable) {
     throw new ApiError(409, 'THEME_NOT_WRITABLE', `${theme.name} is a ${theme.role.toLowerCase()} theme and cannot be synced`);
   }
+  if (isPatrolPreviewTheme(theme.name)) throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
   // Mapping a branch to the live theme means every sync changes the storefront: it must be confirmed.
   if ((input.liveCheck ?? true) && theme.isLive && input.confirmLive !== true) {
     throw new ApiError(

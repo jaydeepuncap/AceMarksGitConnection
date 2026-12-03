@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { isPatrolPreviewTheme } from '../../shared/theme-paths';
 import { AppLayout } from '../components/AppLayout';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { LoadingState } from '../components/LoadingState';
@@ -69,6 +70,7 @@ export default function ThemeMapping() {
   const mappingForBranch = (name: string) => repoItems.find((m) => m.branch === name);
   const themeBlocked = (t: ShopifyTheme): string | null => {
     if (!t.writable) return 'cannot be synced';
+    if (isPatrolPreviewTheme(t.name)) return "can't be linked: Patrol preview";
     const m = items.find((x) => x.themeId === t.id);
     return m ? `mapped to ${m.branch}` : null;
   };

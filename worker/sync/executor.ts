@@ -52,7 +52,7 @@ import { acceptedInReview, changedAfterReview, getFingerprints, recordTouchedFil
 import { buildThemeSyncMarker, fetchThemeSyncMarker, type ThemeSyncMarker } from './theme-state';
 import { splitRepository } from '../lib/validators';
 import { IGNORED_REASON, MAX_FILE_BYTES, md5Matches } from './planner';
-import { isIgnored } from '../../shared/theme-paths';
+import { isIgnored, isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import type { SyncHistoryRow, SyncOperationRow } from '../../drizzle/schema';
 import { filesPerStep, subrequestBudget } from '../lib/limits';
 
@@ -519,6 +519,8 @@ export async function processSyncChunk(
     const theme = await getTheme(admin, run.themeId);
     if (!theme) throw new ApiError(404, 'NOT_FOUND', 'The target theme no longer exists');
     if (!theme.writable) throw new ApiError(409, 'THEME_NOT_WRITABLE', `The theme is ${theme.role} and cannot be modified`);
+    // E.g. a theme renamed "Patrol Preview" after the review.
+    if (isPatrolPreviewTheme(theme.name)) throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
     const confirmedLive = (run.options as { confirmedLive?: boolean } | null)?.confirmedLive === true;
     if (theme.isLive && !confirmedLive) {
       throw new ApiError(

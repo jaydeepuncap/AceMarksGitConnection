@@ -41,6 +41,7 @@ import {
 } from '../lib/database';
 import { ApiError, ok } from '../lib/response';
 import { getTheme } from '../lib/shopify-graphql';
+import { isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import {
   confirmSyncSchema,
   historyQuerySchema,
@@ -100,7 +101,7 @@ async function assertWriteAllowed(
   c: Context<AppEnv>,
   run: SyncHistoryRow,
   confirmation: { confirmLiveTheme?: boolean; confirmThemeName?: string },
-  opts: { revalidateSource?: boolean } = {},
+  opts: { revalidateSource?: boolean; undo?: boolean } = {},
 ): Promise<{ isLive: boolean }> {
   if (opts.revalidateSource) {
     // The mapping, repository access and branch are checked again right before writing.
@@ -113,6 +114,10 @@ async function assertWriteAllowed(
   const theme = await getTheme(await adminClient(c), run.themeId);
   if (!theme) throw new ApiError(404, 'NOT_FOUND', 'The target theme no longer exists in this store');
   if (!theme.writable) throw new ApiError(409, 'THEME_NOT_WRITABLE', `A ${theme.role} theme cannot be modified`);
+  // Undo only puts back what Theme Sync itself changed, so it stays possible on a Patrol preview theme.
+  if (!opts.undo && isPatrolPreviewTheme(theme.name)) {
+    throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
+  }
   if (theme.isLive) {
     if (confirmation.confirmLiveTheme !== true || confirmation.confirmThemeName !== theme.name) {
       throw new ApiError(
@@ -345,7 +350,7 @@ export const syncRoutes = new Hono<AppEnv>()
         { details: { newerSyncId: newer.id } },
       );
     }
-    await assertWriteAllowed(c, run, body);
+    await assertWriteAllowed(c, run, body, { undo: true });
     const claimed = await claimRestore(db, shop.id, id);
     if (!claimed) throw new ApiError(409, 'CONFLICT', 'This backup is already being restored; refresh in a moment');
 

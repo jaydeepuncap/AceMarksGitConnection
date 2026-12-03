@@ -4,6 +4,8 @@ import { MemoryRouter } from 'react-router-dom';
 import type * as ApiClientModule from '../../app/lib/api-client';
 import { Route, Routes } from 'react-router-dom';
 import MappingDetail from '../../app/routes/MappingDetail';
+import { themeOptionsFor } from '../../app/components/MappingControls';
+import { isPatrolPreviewTheme } from '../../shared/theme-paths';
 import Settings from '../../app/routes/Settings';
 import Themes from '../../app/routes/Themes';
 import ThemeMapping from '../../app/routes/ThemeMapping';
@@ -581,5 +583,19 @@ describe('Settings', () => {
     expect(labels).not.toContain('Branch');
     expect(screen.queryByText('Browse repositories')).not.toBeInTheDocument();
     expect(container.querySelector('s-text-field[label="Theme root folder"]')).toBeNull();
+  });
+});
+
+describe('Patrol preview themes', () => {
+  it('are recognised by name, in any case, and cannot be picked', () => {
+    expect(isPatrolPreviewTheme('Patrol Preview Theme')).toBe(true);
+    expect(isPatrolPreviewTheme('dawn – patrol PREVIEW')).toBe(true);
+    expect(isPatrolPreviewTheme('Patrol fixes')).toBe(false);
+    expect(isPatrolPreviewTheme('Preview of the sale')).toBe(false);
+    const options = themeOptionsFor(null, [
+      { id: 'a', numericId: '1', name: 'Patrol Preview Theme', role: 'UNPUBLISHED', writable: true },
+      { id: 'b', numericId: '2', name: 'Dawn copy', role: 'UNPUBLISHED', writable: true },
+    ] as never, []);
+    expect(options.map((o) => o.disabledReason)).toEqual(["can't be linked: Patrol preview", null]);
   });
 });

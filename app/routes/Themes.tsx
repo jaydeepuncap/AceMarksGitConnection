@@ -1,3 +1,4 @@
+import { isPatrolPreviewTheme } from '../../shared/theme-paths';
 import { AppLayout } from '../components/AppLayout';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { LoadingState } from '../components/LoadingState';
@@ -125,7 +126,9 @@ export default function Themes() {
                             <Text>{sameRepo(m) ? m.branch : `${m.repository} · ${m.branch}`}</Text>
                           </Stack>
                         ) : (
-                          <Text color="subdued">{t.writable ? 'Not mapped' : 'Cannot be synced'}</Text>
+                          <Text color="subdued">
+                            {!t.writable ? 'Cannot be synced' : isPatrolPreviewTheme(t.name) ? "Can't be linked: Patrol preview" : 'Not mapped'}
+                          </Text>
                         )}
                       </IndexTableCell>
                       <IndexTableCell>
@@ -143,7 +146,7 @@ export default function Themes() {
                           <Button variant="tertiary" onClick={go(`/mappings/${m.id}`)}>
                             Open mapping
                           </Button>
-                        ) : !m && t.writable ? (
+                        ) : !m && t.writable && !isPatrolPreviewTheme(t.name) ? (
                           <Button variant="tertiary" onClick={go(`/mappings?themeId=${encodeURIComponent(t.id)}`)}>
                             Map a branch
                           </Button>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isPatrolPreviewTheme } from '../../shared/theme-paths';
 import { api } from '../lib/api-client';
 import { showToast } from '../lib/app-bridge';
 import { useMutation } from '../lib/hooks';
@@ -48,7 +49,13 @@ export function themeOptionsFor(mapping: ThemeMapping | null, themes: ShopifyThe
     .filter((t) => t.id !== mapping?.themeId)
     .map((t) => {
       const other = mappings.find((m) => m.themeId === t.id && m.id !== mapping?.id);
-      const disabledReason = !t.writable ? 'cannot be synced' : other ? `mapped to ${other.branch}` : null;
+      const disabledReason = !t.writable
+        ? 'cannot be synced'
+        : isPatrolPreviewTheme(t.name)
+          ? "can't be linked: Patrol preview"
+          : other
+            ? `mapped to ${other.branch}`
+            : null;
       return { theme: t, disabledReason };
     });
 }

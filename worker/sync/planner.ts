@@ -30,8 +30,10 @@ import type {
 } from '../../shared/api-types';
 import {
   PROTECTED_THEME_FILES,
+  PATROL_PREVIEW_MESSAGE,
   THEME_SYNC_MARKER_PATH,
   isIgnored,
+  isPatrolPreviewTheme,
   repoPathToThemePath,
   validateThemePath,
 } from '../../shared/theme-paths';
@@ -437,6 +439,7 @@ export async function buildSyncPreview(
       theme.processing ? 'The theme is still processing; try again shortly' : `A ${theme.role} theme cannot be modified`,
     );
   }
+  if (isPatrolPreviewTheme(theme.name)) throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
 
   // 2. Commit (exact SHA) and its files.
   const commitData = await github.getAllCommitFiles(input.owner, input.repo, input.commitSha);
