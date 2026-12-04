@@ -16,6 +16,7 @@ import {
   syncHistory,
   syncOperations,
   themeBranchSync,
+  themeFileFingerprints,
   themeMappings,
   type AppSettingsRow,
   type ThemeBranchSyncRow,
@@ -33,6 +34,7 @@ import {
   type AppSettings,
   type GithubConnectionInfo,
   type IncludedCommit,
+  type UndoneCommit,
   type LastSynced,
   type SyncOperation,
   type SyncPreferences,
@@ -129,6 +131,7 @@ const SHOP_CHILD_TABLES = [
   syncOperations,
   themeBranchSync,
   themeMappings,
+  themeFileFingerprints,
 ] as const;
 
 /**
@@ -681,15 +684,83 @@ export async function syncedCommits(
   if (shas.length === 0) return new Set();
   const wanted = new Set(shas.map((s) => s.toLowerCase()));
   const branchFilter = branch ? sql`and (h.branch = ${branch} or h.branch is null)` : sql``;
+  // An undone sync no longer counts: its commits are not in the theme.
+  const notUndone = sql`and json_extract(h.options, '$.restoredAt') is null`;
   const rows = await db.all<{ sha: string | null }>(sql`
     select h.commit_sha as sha from sync_history h
-      where h.shop_id = ${shopId} and h.theme_id = ${themeId} and h.status = 'succeeded' ${branchFilter}
+      where h.shop_id = ${shopId} and h.theme_id = ${themeId} and h.status = 'succeeded' ${branchFilter} ${notUndone}
     union
     select json_extract(j.value, '$.sha') as sha
       from sync_history h, json_each(h.options, '$.commitsIncluded') j
-      where h.shop_id = ${shopId} and h.theme_id = ${themeId} and h.status = 'succeeded' ${branchFilter}
+      where h.shop_id = ${shopId} and h.theme_id = ${themeId} and h.status = 'succeeded' ${branchFilter} ${notUndone}
   `);
   return new Set(rows.map((r) => r.sha?.toLowerCase()).filter((sha): sha is string => !!sha && wanted.has(sha)));
+}
+
+/**
+ * Commits whose sync to the theme (from `branch`) was undone and that no later sync applied again,
+ * keyed by lower-case SHA. Looks at the 200 latest syncs of the theme. Commits a sync rolled back
+ * ("Undo: …", moving the theme to an older commit) are not counted.
+ */
+export async function undoneCommits(
+  db: Database,
+  shopId: string,
+  themeId: string,
+  branch: string | null,
+): Promise<Map<string, UndoneCommit>> {
+  const rows = await db
+    .select({
+      commitSha: syncHistory.commitSha,
+      commitMessage: syncHistory.commitMessage,
+      status: syncHistory.status,
+      completedAt: syncHistory.completedAt,
+      options: syncHistory.options,
+    })
+    .from(syncHistory)
+    .where(
+      and(
+        eq(syncHistory.shopId, shopId),
+        eq(syncHistory.themeId, themeId),
+        inArray(syncHistory.status, ['succeeded', 'partially_failed', 'failed']),
+        sql`${syncHistory.completedAt} is not null`,
+        ...(branch ? [sql`(${syncHistory.branch} = ${branch} or ${syncHistory.branch} is null)`] : []),
+      ),
+    )
+    .orderBy(desc(syncHistory.completedAt))
+    .limit(200);
+  /** Latest event per commit: applied, or undone. */
+  const latest = new Map<string, { at: number; undone: UndoneCommit | null }>();
+  const note = (sha: string, at: number, undone: UndoneCommit | null) => {
+    const key = sha.toLowerCase();
+    const seen = latest.get(key);
+    if (!seen || at > seen.at) latest.set(key, { at, undone });
+  };
+  for (const row of rows) {
+    const options = (row.options ?? {}) as { restoredAt?: unknown; commitsIncluded?: unknown; stage?: unknown };
+    if (options.stage === 'preview') continue; // a review that could not be prepared changed nothing
+    const included = Array.isArray(options.commitsIncluded) ? (options.commitsIncluded as IncludedCommit[]) : [];
+    const commits = [
+      { sha: row.commitSha, shortSha: row.commitSha.slice(0, 7), message: row.commitMessage ?? '' },
+      ...included.filter((c) => typeof c?.sha === 'string' && !String(c.message ?? '').startsWith('Undo: ')),
+    ];
+    const restoredAt = typeof options.restoredAt === 'string' ? Date.parse(options.restoredAt) : NaN;
+    const appliedAt = row.completedAt!.getTime();
+    for (const c of commits) {
+      // Only a sync that wrote something applied the commit; a failed one with nothing written did not.
+      if (row.status !== 'failed') note(c.sha, appliedAt, null);
+      if (Number.isFinite(restoredAt)) {
+        note(c.sha, restoredAt, {
+          sha: c.sha,
+          shortSha: c.sha.slice(0, 7),
+          message: (c.message ?? '').split('\n')[0] ?? '',
+          undoneAt: new Date(restoredAt).toISOString(),
+        });
+      }
+    }
+  }
+  const out = new Map<string, UndoneCommit>();
+  for (const [sha, event] of latest) if (event.undone) out.set(sha, event.undone);
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -30,12 +30,14 @@ import type {
 } from '../../shared/api-types';
 import {
   PROTECTED_THEME_FILES,
+  PATROL_PREVIEW_MESSAGE,
   THEME_SYNC_MARKER_PATH,
   isIgnored,
+  isPatrolPreviewTheme,
   repoPathToThemePath,
   validateThemePath,
 } from '../../shared/theme-paths';
-import { createSyncPreview, type Database, type NewSyncOperation } from '../lib/database';
+import { createSyncPreview, undoneCommits, type Database, type NewSyncOperation } from '../lib/database';
 import { GITHUB_MAX_COMMIT_FILES, type GitHubClient } from '../lib/github-client';
 import type { Logger } from '../lib/logger';
 import { ApiError } from '../lib/response';
@@ -51,6 +53,7 @@ import {
 import { bytesToBase64, gitBlobSha } from '../lib/crypto';
 import { md5 } from '../lib/md5';
 import { checkThemeFile, isCheckedFile } from './code-check';
+import { compareWithRecord, getFingerprints, type FingerprintRecord } from './fingerprints';
 
 export const PREVIEW_TTL_MS = 30 * 60 * 1000;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -273,14 +276,23 @@ export const md5Matches = (bytes: Uint8Array, checksum: string) => {
 const codeCheckBudget = (input: PlanInput) =>
   input.downloadBudget === undefined ? Infinity : Math.floor(input.downloadBudget * 0.6);
 
+const codeCheckCandidates = (ops: PlannedOp[]) => ops.filter((op) => op.action === 'upsert' && isCheckedFile(op.path));
+
+/** Files the code check downloads in the preview (the direct-edit check may use the rest of the budget). */
+const codeCheckDownloads = (input: PlanInput, ops: PlannedOp[]) =>
+  Math.min(codeCheckCandidates(ops).length, MAX_CODE_CHECK_FILES, codeCheckBudget(input));
+
+/** At most this many not-compared paths are kept with the review (the count is always exact). */
+const MAX_NOT_CHECKED_PATHS = 200;
+
 /** Step 3: code check (Liquid / JSON) of the files that will be written. */
 async function runCodeCheck(
   github: GitHubClient,
   input: PlanInput,
   ops: PlannedOp[],
 ): Promise<SyncChecks['code']> {
-  const candidates = ops.filter((op) => op.action === 'upsert' && isCheckedFile(op.path));
-  const checked = candidates.slice(0, Math.min(MAX_CODE_CHECK_FILES, codeCheckBudget(input)));
+  const candidates = codeCheckCandidates(ops);
+  const checked = candidates.slice(0, codeCheckDownloads(input, ops));
   const issues: CodeIssue[] = [];
   for (let i = 0; i < checked.length; i += 6) {
     await Promise.all(
@@ -314,24 +326,47 @@ async function detectDirectEdits(
   baseFiles: Map<string, TreeFile> | null,
   ops: PlannedOp[],
   existing: Map<string, ThemeFileInfo>,
+  record: FingerprintRecord | null,
 ): Promise<SyncChecks['directEdits']> {
+  if (record) {
+    // Every file the sync writes or removes is compared with the app's record: no downloads, no limit.
+    const { changes, notChecked } = compareWithRecord(
+      record.files,
+      existing,
+      ops.filter((op) => op.action !== 'skip').map((op) => op.path),
+    );
+    return {
+      status: changes.length > 0 || notChecked.length > 0 ? 'warning' : 'passed',
+      files: changes,
+      note:
+        notChecked.length > 0
+          ? `${notChecked.length} file(s) could not be checked for edits made in Shopify, so they may hold such edits.`
+          : null,
+      notChecked: { count: notChecked.length, paths: notChecked.slice(0, MAX_NOT_CHECKED_PATHS) },
+    };
+  }
   if (!baseFiles) {
     return { status: 'skipped', files: [], note: 'This theme has no last synced commit on this branch yet, so there is nothing to compare with.' };
   }
   const touched = ops.filter((op) => op.action !== 'skip' && existing.has(op.path));
   const found: DirectEdit[] = [];
+  /** Files that could not be compared: they may hold edits made in Shopify, so they are never reported as clean. */
+  const notChecked: string[] = [];
   const compare: { path: string; sha: string; checksum: string; updatedAt: string | null }[] = [];
   for (const op of touched) {
     const current = existing.get(op.path)!;
-    if (!current.checksumMd5) continue;
+    if (!current.checksumMd5) {
+      notChecked.push(op.path);
+      continue;
+    }
     const before = baseFiles.get(op.path);
     if (!before) found.push({ path: op.path, updatedAt: current.updatedAt });
     else compare.push({ path: op.path, sha: before.sha, checksum: current.checksumMd5, updatedAt: current.updatedAt });
   }
-  const limited = compare.slice(
-    0,
-    Math.min(MAX_DIRECT_EDIT_DOWNLOADS, Math.max(0, (input.downloadBudget ?? Infinity) - codeCheckBudget(input))),
-  );
+  // The direct-edit check may use every download the code check leaves unused.
+  const budget = Math.max(0, (input.downloadBudget ?? Infinity) - codeCheckDownloads(input, ops));
+  const limited = compare.slice(0, Math.min(MAX_DIRECT_EDIT_DOWNLOADS, budget));
+  notChecked.push(...compare.slice(limited.length).map((item) => item.path));
   for (let i = 0; i < limited.length; i += 6) {
     await Promise.all(
       limited.slice(i, i + 6).map(async (item) => {
@@ -341,11 +376,15 @@ async function detectDirectEdits(
     );
   }
   found.sort((a, b) => a.path.localeCompare(b.path));
-  const notCompared = compare.length - limited.length;
+  notChecked.sort();
   return {
-    status: found.length > 0 ? 'warning' : 'passed',
+    status: found.length > 0 || notChecked.length > 0 ? 'warning' : 'passed',
     files: found,
-    note: notCompared > 0 ? `${notCompared} more file(s) were not compared because the sync is very large.` : null,
+    note:
+      notChecked.length > 0
+        ? `${notChecked.length} file(s) could not be checked for edits made in Shopify, so they may hold such edits.`
+        : null,
+    notChecked: { count: notChecked.length, paths: notChecked.slice(0, MAX_NOT_CHECKED_PATHS) },
   };
 }
 
@@ -400,6 +439,7 @@ export async function buildSyncPreview(
       theme.processing ? 'The theme is still processing; try again shortly' : `A ${theme.role} theme cannot be modified`,
     );
   }
+  if (isPatrolPreviewTheme(theme.name)) throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
 
   // 2. Commit (exact SHA) and its files.
   const commitData = await github.getAllCommitFiles(input.owner, input.repo, input.commitSha);
@@ -667,12 +707,22 @@ export async function buildSyncPreview(
   }
 
   // 4. Automatic checks (step 3) — before anything changes.
+  const record = await getFingerprints(db, input.shopId, theme.id);
   const [code, directEdits] = await Promise.all([
     runCodeCheck(github, input, ops),
-    detectDirectEdits(github, input, baseFiles, ops, existing),
+    detectDirectEdits(github, input, baseFiles, ops, existing, record),
   ]);
   if (code.filesDeferred > 0) warnings.push(`${code.filesDeferred} more file(s) are checked for code errors as they are applied.`);
-  const checks: SyncChecks = { code, directEdits };
+  // Commits whose earlier sync to this theme was undone: applying them again needs an explicit OK.
+  const undone = await undoneCommits(db, input.shopId, theme.id, input.branch);
+  const reapplied =
+    strategy === 'full_snapshot'
+      ? [...undone.values()]
+      : commitsIncluded
+          .filter((c) => !c.message.startsWith('Undo: '))
+          .map((c) => undone.get(c.sha.toLowerCase()))
+          .filter((c): c is NonNullable<typeof c> => !!c);
+  const checks: SyncChecks = { code, directEdits, undoneCommits: reapplied.slice(0, 50) };
 
   const summary = {
     creates: ops.filter((op) => op.action === 'upsert' && !op.existsInTheme).length,

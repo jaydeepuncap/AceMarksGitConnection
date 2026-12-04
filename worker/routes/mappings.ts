@@ -8,9 +8,11 @@
  *   POST   /api/mappings          { repository?, branch, themeId }
  *   PUT    /api/mappings/:id      { branch?, themeId?, confirm: true }  (replace)
  *   DELETE /api/mappings/:id      { confirm: true }
+ *   GET    /api/mappings/:id/shopify-edits   files changed in Shopify since the last sync
  */
 import { Hono, type Context } from 'hono';
-import type { ThemeMapping, ThemeMappingsResponse } from '../../shared/api-types';
+import type { ShopifyEditsResponse, ThemeMapping, ThemeMappingsResponse } from '../../shared/api-types';
+import { isIgnored, isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import type { ThemeMappingRow } from '../../drizzle/schema';
 import type { AppEnv } from '../env';
 import { adminClient, githubClient, resolveRepository } from '../lib/clients';
@@ -21,6 +23,7 @@ import {
   getActiveMappingForTheme,
   getMappingById,
   getDb,
+  getSettings,
   isUniqueViolation,
   listActiveMappings,
   reconcileGithubAccount,
@@ -30,7 +33,8 @@ import {
   type Database,
 } from '../lib/database';
 import { ApiError, ok } from '../lib/response';
-import { getTheme } from '../lib/shopify-graphql';
+import { getTheme, listAllThemeFiles } from '../lib/shopify-graphql';
+import { compareWithRecord, getFingerprints, startFingerprints } from '../sync/fingerprints';
 import {
   createMappingSchema,
   parseOrThrow,
@@ -57,6 +61,7 @@ async function verifyTarget(
   if (!theme.writable) {
     throw new ApiError(409, 'THEME_NOT_WRITABLE', `${theme.name} is a ${theme.role.toLowerCase()} theme and cannot be synced`);
   }
+  if (isPatrolPreviewTheme(theme.name)) throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
   // Mapping a branch to the live theme means every sync changes the storefront: it must be confirmed.
   if ((input.liveCheck ?? true) && theme.isLive && input.confirmLive !== true) {
     throw new ApiError(
@@ -159,6 +164,32 @@ export const mappingsRoutes = new Hono<AppEnv>()
     }
     c.get('logger').info('mapping.changed', { from: current.id, to: row.id, branch, themeId: theme.id });
     return ok<ThemeMapping>(c, toThemeMappingDto(row), `${branch} is now mapped to ${theme.name}`);
+  })
+  .get('/:id/shopify-edits', async (c) => {
+    const { shop } = c.get('auth');
+    const id = parseOrThrow(uuidSchema, c.req.param('id'));
+    const db = getDb(c.env.DB);
+    const mapping = await activeById(db, shop.id, id);
+    // While a sync writes, the theme is half old, half new: check again once it has finished.
+    if (await findActiveSyncForTheme(db, shop.id, mapping.themeId)) {
+      return ok<ShopifyEditsResponse>(c, { status: 'sync_running', files: [], total: 0, notChecked: 0, watchingSince: null });
+    }
+    const admin = await adminClient(c);
+    const listing = await listAllThemeFiles(admin, mapping.themeId);
+    let record = await getFingerprints(db, shop.id, mapping.themeId);
+    const started = !record;
+    if (!record) record = await startFingerprints({ db, admin }, { shopId: shop.id, themeId: mapping.themeId, listing });
+    const ignorePatterns = (await getSettings(db, shop.id)).syncPreferences.ignorePatterns;
+    const current = new Map(listing.map((f) => [f.filename, f]));
+    const paths = [...new Set([...Object.keys(record.files), ...current.keys()])].filter((p) => !isIgnored(p, ignorePatterns));
+    const { changes, notChecked } = compareWithRecord(record.files, current, paths);
+    return ok<ShopifyEditsResponse>(c, {
+      status: started ? 'started' : 'checked',
+      files: changes.slice(0, 200),
+      total: changes.length,
+      notChecked: notChecked.length,
+      watchingSince: record.watchingSince.toISOString(),
+    });
   })
   .delete('/:id', async (c) => {
     const { shop, userId } = c.get('auth');

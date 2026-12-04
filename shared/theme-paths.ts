@@ -149,6 +149,18 @@ export function matchesGlob(path: string, pattern: string): boolean {
   return new RegExp(regex).test(path);
 }
 
+/**
+ * A theme Patrol (the accessibility app) uses to preview its fixes, e.g. "Patrol Preview Theme". Theme Sync
+ * never links or syncs to it: a sync would overwrite the fixes being previewed. Matched by name ("patrol"
+ * and "preview", any case), as Patrol gives the theme no other mark Theme Sync can read.
+ */
+export function isPatrolPreviewTheme(name: string): boolean {
+  return /patrol/i.test(name) && /preview/i.test(name);
+}
+
+export const PATROL_PREVIEW_MESSAGE =
+  'is a Patrol preview theme (its name contains "Patrol" and "Preview"). Theme Sync does not sync to it, so the fixes Patrol previews there are never overwritten. Link a branch to another theme.';
+
 /** Written by Theme Sync after every fully completed sync; never taken from the repository. */
 export const THEME_SYNC_MARKER_PATH = 'assets/theme-sync.json';
 

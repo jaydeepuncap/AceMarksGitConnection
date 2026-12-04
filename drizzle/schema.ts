@@ -322,6 +322,27 @@ export const themeMappings = sqliteTable(
 );
 
 // ---------------------------------------------------------------------------
+// theme_file_fingerprints — Shopify's checksum of every theme file right after
+// Theme Sync last wrote, deleted or confirmed it (JSON: { path: checksumMd5 }).
+// A difference means the file was changed in Shopify. One row per theme.
+// ---------------------------------------------------------------------------
+export const themeFileFingerprints = sqliteTable(
+  'theme_file_fingerprints',
+  {
+    id: id(),
+    shopId: text('shop_id')
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    themeId: text('theme_id').notNull(),
+    files: text('files', { mode: 'json' }).$type<Record<string, string>>().notNull(),
+    /** When the record was first started for this theme (edits before it cannot be known). */
+    watchingSince: integer('watching_since', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('theme_file_fingerprints_theme_unique').on(t.shopId, t.themeId)],
+);
+
+// ---------------------------------------------------------------------------
 // Relations (for Drizzle relational queries)
 // ---------------------------------------------------------------------------
 export const shopsRelations = relations(shops, ({ many, one }) => ({
@@ -361,3 +382,4 @@ export type SyncHistoryRow = typeof syncHistory.$inferSelect;
 export type SyncOperationRow = typeof syncOperations.$inferSelect;
 export type ThemeBranchSyncRow = typeof themeBranchSync.$inferSelect;
 export type ThemeMappingRow = typeof themeMappings.$inferSelect;
+export type ThemeFileFingerprintsRow = typeof themeFileFingerprints.$inferSelect;

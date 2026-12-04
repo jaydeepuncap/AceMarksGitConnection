@@ -13,6 +13,9 @@ const CODE_MESSAGE = /liquid|syntax|invalid json|unexpected token|unknown tag|sc
 export function classifyFailure(error: string | null): FailureInfo {
   const detail = (error ?? 'Unknown error').trim();
   const message = detail.replace(/^[A-Z_]+:\s*/, '');
+  if (/^CHANGED_IN_SHOPIFY\b/.test(detail)) {
+    return { kind: 'edited_in_shopify', reason: 'Changed in Shopify after your review — not replaced', detail: message };
+  }
   if (/^CODE_ERRORS\b/.test(detail) || (!TEMPORARY_SHOPIFY.test(detail) && CODE_MESSAGE.test(message))) {
     return { kind: 'code', reason: 'Code error — needs a fix from your developer', detail: message };
   }

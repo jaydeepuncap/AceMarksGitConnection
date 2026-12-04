@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AppLayout } from '../components/AppLayout';
-import { ConfirmSyncModal } from '../components/ConfirmSyncModal';
+import { ConfirmSyncModal, directEditText } from '../components/ConfirmSyncModal';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { LoadingState } from '../components/LoadingState';
 import { BranchThemeTitle } from '../components/Common';
@@ -9,7 +9,7 @@ import { api } from '../lib/api-client';
 import { showToast } from '../lib/app-bridge';
 import { firstLine, formatDate, SYNC_STATUS_BADGE, syncTypeLabel, themeFileLabel } from '../lib/format';
 import { useApiQuery, useMutation } from '../lib/hooks';
-import type { FieldEvent, SyncOperation, SyncPreview, SyncStatus, SyncStrategy, ThemeRole } from '../lib/types';
+import type { DirectEdit, FieldEvent, SyncOperation, SyncPreview, SyncStatus, SyncStrategy, ThemeRole } from '../lib/types';
 import type { Tone } from '../lib/format';
 import {
   Badge,
@@ -135,6 +135,17 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
   const [preview, setPreview] = useState<SyncPreview | null>(null);
   const [showSkipped, setShowSkipped] = useState(false);
   const [tab, setTab] = useState<DetailTab>('files');
+  /** Theme name typed for a live theme's Undo, reused for "Undo anyway". */
+  const [undoName, setUndoName] = useState<string | undefined>(undefined);
+  // Undo found files changed in Shopify after the sync: close the dialog and show them on the page.
+  const editsBeforeUndo =
+    restore.error?.code === 'DIRECT_EDITS_FOUND'
+      ? ((restore.error.details as { files?: DirectEdit[] } | undefined)?.files ?? [])
+      : null;
+  const editsFound = editsBeforeUndo !== null;
+  useEffect(() => {
+    if (editsFound) setConfirmAction(null);
+  }, [editsFound]);
 
   // Poll while the background job is active; the Worker also resumes stalled
   // runs on these reads when no queue is configured.
@@ -167,11 +178,13 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
   };
 
   /** Restore / undo runs in steps (Cloudflare request limit): repeat until every file is back. */
-  const doRestore = async (confirmThemeName?: string) => {
-    let result = await restore.run(id, liveBody(confirmThemeName));
+  const doRestore = async (confirmThemeName?: string, acceptDirectEdits = false) => {
+    setUndoName(confirmThemeName);
+    const body = { ...liveBody(confirmThemeName), ...(acceptDirectEdits ? { acceptDirectEdits: true } : {}) };
+    let result = await restore.run(id, body);
     while (result?.restoreProgress) {
       setRestoreProgress(result.restoreProgress);
-      result = await restore.run(id, liveBody(confirmThemeName));
+      result = await restore.run(id, body);
     }
     setRestoreProgress(null);
     if (result) {
@@ -202,6 +215,7 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
     confirmLiveTheme?: boolean;
     confirmThemeName?: string;
     acceptDirectEdits?: boolean;
+    reapplyUndone?: boolean;
   }) => {
     if (!preview) return;
     const started = await rerunConfirm.run({ syncId: preview.syncId, confirm: true, ...confirmation });
@@ -217,8 +231,11 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
   const previewFailed =
     data?.status === 'failed' && data.filesChanged === 0 && (data.operations ?? []).length === 0 && !!data.errorDetails;
   const incomplete = !previewFailed && (data?.status === 'partially_failed' || data?.status === 'failed');
-  // Retrying cannot fix a code error; the developer has to.
-  const retryHelps = failed.length === 0 || failed.some((op) => op.failure?.kind !== 'code');
+  // Retrying cannot fix a code error (the developer has to) or a file changed in Shopify after the
+  // review (a new review has to show the change first).
+  const retryHelps =
+    failed.length === 0 || failed.some((op) => op.failure?.kind !== 'code' && op.failure?.kind !== 'edited_in_shopify');
+  const editedAfterReview = failed.some((op) => op.failure?.kind === 'edited_in_shopify');
 
   const operations = (data?.operations ?? []).filter((op) => showSkipped || op.status !== 'skipped');
   // Files written or failed so far (live while the update runs).
@@ -336,11 +353,29 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
         <>
           <ErrorBanner error={run.error} onRetry={run.reload} />
           <ErrorBanner error={retry.error} heading="Retry failed" onDismiss={retry.clearError} />
-          <ErrorBanner
-            error={restore.error}
-            heading="Backup could not be fully restored"
-            onDismiss={restore.clearError}
-          />
+          {editsBeforeUndo ? (
+            <Banner
+              tone="warning"
+              heading="Files were changed in Shopify after this sync"
+              secondaryActions={[
+                { label: 'Undo anyway', onClick: () => void doRestore(undoName, true) },
+                { label: 'Cancel', onClick: restore.clearError },
+              ]}
+            >
+              {editsBeforeUndo.map((f) => (
+                <Paragraph key={f.path}>{`${f.path} ${directEditText(f)}.`}</Paragraph>
+              ))}
+              <Paragraph>
+                Undo puts back the version from before the sync, so these changes (for example an accessibility fix) would be lost. Copy them into GitHub first, or choose Undo anyway.
+              </Paragraph>
+            </Banner>
+          ) : (
+            <ErrorBanner
+              error={restore.error}
+              heading="Backup could not be fully restored"
+              onDismiss={restore.clearError}
+            />
+          )}
           <ErrorBanner
             error={rerunPreview.error}
             heading="The full update could not be prepared"
@@ -497,7 +532,13 @@ function SyncDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; on
                     </Button>
                   )}
                 </Stack>
-                {!retryHelps && !data.restoredAt && (
+                {editedAfterReview && !data.restoredAt && (
+                  <Text color="subdued">
+                    Some files were changed in Shopify after the review, so they were left as they are. If the change
+                    should stay (for example an accessibility fix), copy it into GitHub; then start a new review.
+                  </Text>
+                )}
+                {!retryHelps && !editedAfterReview && !data.restoredAt && (
                   <Text color="subdued">
                     Every failed file has a code error: ask your developer to fix it, then apply the new update.
                   </Text>

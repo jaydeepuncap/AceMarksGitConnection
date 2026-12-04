@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppLayout } from '../components/AppLayout';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { IgnorePatternsEditor } from '../components/IgnorePatternsEditor';
+import { githubConnectionChanged } from '../components/TokenExpiryBanner';
 import { LoadingState } from '../components/LoadingState';
 import { api } from '../lib/api-client';
 import { showToast } from '../lib/app-bridge';
@@ -52,6 +53,7 @@ function GithubConnectionSection({ onChanged }: { onChanged: () => void }) {
       setToken(''); // never keep the token in UI state longer than needed
       setTouched(false);
       connection.setData(result);
+      githubConnectionChanged(result);
       setReset(result.reset ?? null);
       showToast(`GitHub connected as ${result.connection?.accountLogin ?? 'new account'}`);
       onChanged();
@@ -64,6 +66,7 @@ function GithubConnectionSection({ onChanged }: { onChanged: () => void }) {
     if (result) {
       setConfirmOpen(false);
       connection.setData(result);
+      githubConnectionChanged(result);
       showToast('GitHub disconnected');
       onChanged();
     }

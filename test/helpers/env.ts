@@ -25,8 +25,9 @@ export class MemoryKV {
   async delete(key: string) {
     this.store.delete(key);
   }
-  async list() {
-    return { keys: [...this.store.keys()].map((name) => ({ name })), list_complete: true, cursor: '' };
+  async list(opts: { prefix?: string } = {}) {
+    const keys = [...this.store.keys()].filter((name) => !opts.prefix || name.startsWith(opts.prefix));
+    return { keys: keys.map((name) => ({ name })), list_complete: true, cursor: '' };
   }
 }
 

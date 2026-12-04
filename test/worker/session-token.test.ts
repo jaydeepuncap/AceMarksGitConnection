@@ -165,6 +165,9 @@ describe('requireShopifySession middleware', () => {
       expect(old.id).toMatch(/^[0-9a-f-]{36}$/);
       await upsertSettings(db, old.id, { defaultRepository: 'acme/theme', githubAccount: 'octocat' });
       await createMapping(db, old.id, { repository: 'acme/theme', branch: 'main', themeId: 'gid://shopify/OnlineStoreTheme/1', themeName: 'Dawn', createdBy: null });
+      t.sqlite
+        .prepare("INSERT INTO theme_file_fingerprints (id, shop_id, theme_id, files, watching_since) VALUES ('fp1', ?, 'gid://shopify/OnlineStoreTheme/1', '{}', 0)")
+        .run(old.id);
 
       const mock = installFetchMock();
       mock.on(shopIdHandler);
@@ -176,6 +179,8 @@ describe('requireShopifySession middleware', () => {
       expect(moved).toMatchObject({ id: '68765432101', legacyId: old.id, shopDomain: SHOP });
       expect(await listActiveMappings(db, '68765432101')).toHaveLength(1);
       expect(await listActiveMappings(db, old.id)).toHaveLength(0);
+      // The fingerprint record moves with the shop.
+      expect((t.sqlite.prepare('SELECT shop_id FROM theme_file_fingerprints').get() as { shop_id: string }).shop_id).toBe('68765432101');
       // Only one shop row remains.
       expect((t.sqlite.prepare('SELECT count(*) AS n FROM shops').get() as { n: number }).n).toBe(1);
     });

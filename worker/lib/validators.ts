@@ -223,6 +223,7 @@ export const confirmSyncSchema = z
     confirmLiveTheme: z.boolean().optional(),
     confirmThemeName: z.string().max(200).optional(),
     acceptDirectEdits: z.boolean().optional(),
+    reapplyUndone: z.boolean().optional(),
   })
   .strict();
 
@@ -230,6 +231,8 @@ export const retrySyncSchema = z
   .object({
     confirmLiveTheme: z.boolean().optional(),
     confirmThemeName: z.string().max(200).optional(),
+    /** Undo only: replace files changed in Shopify after the sync. */
+    acceptDirectEdits: z.boolean().optional(),
   })
   .strict();
 

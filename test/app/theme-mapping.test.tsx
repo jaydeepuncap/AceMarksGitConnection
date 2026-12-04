@@ -4,6 +4,8 @@ import { MemoryRouter } from 'react-router-dom';
 import type * as ApiClientModule from '../../app/lib/api-client';
 import { Route, Routes } from 'react-router-dom';
 import MappingDetail from '../../app/routes/MappingDetail';
+import { themeOptionsFor } from '../../app/components/MappingControls';
+import { isPatrolPreviewTheme } from '../../shared/theme-paths';
 import Settings from '../../app/routes/Settings';
 import Themes from '../../app/routes/Themes';
 import ThemeMapping from '../../app/routes/ThemeMapping';
@@ -91,6 +93,7 @@ vi.mock('../../app/lib/api-client', async (importOriginal) => {
         create: vi.fn(),
         update: vi.fn(),
         remove: vi.fn(),
+        shopifyEdits: vi.fn().mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null }),
       },
       sync: {
         last: vi.fn().mockResolvedValue(null),
@@ -325,6 +328,45 @@ describe('Mapping page', () => {
   });
 });
 
+describe('Files edited directly in Shopify', () => {
+  it('shows them on the mapping page and on its card, with what to do', async () => {
+    const { api } = await import('../../app/lib/api-client');
+    const edits = {
+      status: 'checked',
+      files: [
+        { path: 'sections/cart.liquid', kind: 'edited', updatedAt: '2026-10-12T09:00:00Z' },
+        { path: 'snippets/patrol-fix.liquid', kind: 'added', updatedAt: '2026-10-12T09:00:00Z' },
+      ],
+      total: 2,
+      notChecked: 0,
+      watchingSince: '2026-10-01T09:00:00Z',
+    };
+    vi.mocked(api.mappings.shopifyEdits).mockResolvedValue(edits as never);
+    const wait = { timeout: 5000 };
+    const page = render(
+      <MemoryRouter initialEntries={['/mappings/m1']}>
+        <Routes>
+          <Route path="/mappings/:id" element={<MappingDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/sections\/cart\.liquid was edited/, {}, wait)).toBeInTheDocument();
+    expect(document.querySelector('s-banner[heading="2 files were edited directly in Shopify"]')).not.toBeNull();
+    expect(screen.getByText(/snippets\/patrol-fix\.liquid was added in Shopify/)).toBeInTheDocument();
+    expect(screen.getByText(/or the next sync will replace them/)).toBeInTheDocument();
+    page.unmount();
+
+    render(
+      <MemoryRouter>
+        <ThemeMapping />
+      </MemoryRouter>,
+    );
+    // Updates are waiting too, so the card shows both.
+    expect((await screen.findAllByText('2 files edited in Shopify', {}, wait)).length).toBeGreaterThan(0);
+    vi.mocked(api.mappings.shopifyEdits).mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null });
+  }, 15000);
+});
+
 describe('Changing the theme on the mapping page', () => {
   it('opens the replacement mapping instead of "Mapping not found"', async () => {
     const { api } = await import('../../app/lib/api-client');
@@ -542,4 +584,36 @@ describe('Settings', () => {
     expect(screen.queryByText('Browse repositories')).not.toBeInTheDocument();
     expect(container.querySelector('s-text-field[label="Theme root folder"]')).toBeNull();
   });
+});
+
+describe('Patrol preview themes', () => {
+  it('are recognised by name, in any case, and cannot be picked', () => {
+    expect(isPatrolPreviewTheme('Patrol Preview Theme')).toBe(true);
+    expect(isPatrolPreviewTheme('dawn – patrol PREVIEW')).toBe(true);
+    expect(isPatrolPreviewTheme('Patrol fixes')).toBe(false);
+    expect(isPatrolPreviewTheme('Preview of the sale')).toBe(false);
+    const options = themeOptionsFor(null, [
+      { id: 'a', numericId: '1', name: 'Patrol Preview Theme', role: 'UNPUBLISHED', writable: true },
+      { id: 'b', numericId: '2', name: 'Dawn copy', role: 'UNPUBLISHED', writable: true },
+    ] as never, []);
+    expect(options.map((o) => o.disabledReason)).toEqual(["can't be linked: Patrol preview", null]);
+  });
+});
+
+describe('A mapped theme that became live', () => {
+  it('asks to duplicate it and link the branch to the copy', async () => {
+    const { api } = await import('../../app/lib/api-client');
+    const live = { id: 'gid://shopify/OnlineStoreTheme/1', numericId: '1', name: 'abc', role: 'MAIN', processing: false, processingFailed: false, isLive: true, writable: true };
+    vi.mocked(api.themes.list).mockResolvedValue([live] as never);
+    render(
+      <MemoryRouter initialEntries={['/mappings/m1']}>
+        <Routes>
+          <Route path="/mappings/:id" element={<MappingDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/every sync from main changes your storefront at once/, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText(/choose Duplicate, then use Change theme here/)).toBeInTheDocument();
+    expect(document.querySelector('s-banner[heading="This theme is live"]')).not.toBeNull();
+  }, 15000);
 });

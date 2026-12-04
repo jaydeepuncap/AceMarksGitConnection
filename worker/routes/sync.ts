@@ -40,7 +40,8 @@ import {
   type Database,
 } from '../lib/database';
 import { ApiError, ok } from '../lib/response';
-import { getTheme } from '../lib/shopify-graphql';
+import { getTheme, getThemeFilesMetadata } from '../lib/shopify-graphql';
+import { isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import {
   confirmSyncSchema,
   historyQuerySchema,
@@ -56,6 +57,7 @@ import { rateLimit } from '../middleware/error-handler';
 import { dispatchSync, STALE_RUN_MS } from '../sync/dispatch';
 import { buildSyncPreview } from '../sync/planner';
 import { restoreBackup } from '../sync/restore';
+import { compareWithRecord, getFingerprints, recordTouchedFiles } from '../sync/fingerprints';
 import { rewriteThemeSyncMarker } from '../sync/theme-state';
 import { previewDownloadBudget, subrequestBudget } from '../lib/limits';
 
@@ -99,7 +101,7 @@ async function assertWriteAllowed(
   c: Context<AppEnv>,
   run: SyncHistoryRow,
   confirmation: { confirmLiveTheme?: boolean; confirmThemeName?: string },
-  opts: { revalidateSource?: boolean } = {},
+  opts: { revalidateSource?: boolean; undo?: boolean } = {},
 ): Promise<{ isLive: boolean }> {
   if (opts.revalidateSource) {
     // The mapping, repository access and branch are checked again right before writing.
@@ -112,6 +114,10 @@ async function assertWriteAllowed(
   const theme = await getTheme(await adminClient(c), run.themeId);
   if (!theme) throw new ApiError(404, 'NOT_FOUND', 'The target theme no longer exists in this store');
   if (!theme.writable) throw new ApiError(409, 'THEME_NOT_WRITABLE', `A ${theme.role} theme cannot be modified`);
+  // Undo only puts back what Theme Sync itself changed, so it stays possible on a Patrol preview theme.
+  if (!opts.undo && isPatrolPreviewTheme(theme.name)) {
+    throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
+  }
   if (theme.isLive) {
     if (confirmation.confirmLiveTheme !== true || confirmation.confirmThemeName !== theme.name) {
       throw new ApiError(
@@ -214,11 +220,23 @@ export const syncRoutes = new Hono<AppEnv>()
       });
     }
     if (checks?.directEdits.status === 'warning' && body.acceptDirectEdits !== true) {
+      const notChecked = checks.directEdits.notChecked?.count ?? 0;
       throw new ApiError(
         422,
         'DIRECT_EDITS_FOUND',
-        'Some files were edited directly in Shopify since the last sync. Confirm that they may be replaced.',
-        { details: { files: checks.directEdits.files } },
+        checks.directEdits.files.length > 0
+          ? 'Some files were edited directly in Shopify since the last sync. Confirm that they may be replaced.'
+          : `${notChecked} file(s) could not be checked for edits made in Shopify. Confirm that they may be replaced.`,
+        { details: { files: checks.directEdits.files, notChecked: checks.directEdits.notChecked ?? null } },
+      );
+    }
+    if ((checks?.undoneCommits?.length ?? 0) > 0 && body.reapplyUndone !== true) {
+      const list = checks!.undoneCommits!.map((u) => u.shortSha).join(', ');
+      throw new ApiError(
+        422,
+        'UNDONE_COMMITS_INCLUDED',
+        `This sync applies ${list} again, which was undone on this theme. Confirm that it should be applied again.`,
+        { details: { commits: checks!.undoneCommits } },
       );
     }
 
@@ -227,7 +245,14 @@ export const syncRoutes = new Hono<AppEnv>()
     // Atomic previewed → queued: a double-submit cannot start two runs.
     const queued = await transitionSyncRun(db, shop.id, run.id, ['previewed'], 'queued', {
       attempt: 1,
-      options: { ...(run.options as object), confirmedLive: isLive, confirmedBy: userId },
+      options: {
+        ...(run.options as object),
+        confirmedLive: isLive,
+        confirmedBy: userId,
+        // The files listed in the review may be replaced; any other file changed in Shopify after the
+        // review is left alone while writing (last-moment check in the executor).
+        acceptedDirectEdits: body.acceptDirectEdits === true,
+      },
     });
     if (!queued) throw new ApiError(409, 'CONFLICT', 'This preview was confirmed by another request');
 
@@ -334,7 +359,28 @@ export const syncRoutes = new Hono<AppEnv>()
         { details: { newerSyncId: newer.id } },
       );
     }
-    await assertWriteAllowed(c, run, body);
+    await assertWriteAllowed(c, run, body, { undo: true });
+    // Before the first file: Undo puts back the version from before the sync, so a file changed in
+    // Shopify since (for example an accessibility fix) would be lost. Ask first. Themes without a
+    // fingerprint record cannot be checked.
+    // Once an Undo has started writing, files it already put back differ from the record: not edits.
+    const startedAlready = (run.options as { restoreStarted?: unknown } | null)?.restoreStarted === true;
+    if (!startedAlready && body.acceptDirectEdits !== true) {
+      const record = await getFingerprints(db, shop.id, run.themeId);
+      if (record) {
+        const paths = (await listSyncOperations(db, shop.id, id)).filter((op) => op.status === 'succeeded').map((op) => op.path);
+        const current = await getThemeFilesMetadata(await adminClient(c), run.themeId, paths);
+        const { changes } = compareWithRecord(record.files, current, paths);
+        if (changes.length > 0) {
+          throw new ApiError(
+            422,
+            'DIRECT_EDITS_FOUND',
+            `${changes.length} file(s) this sync changed were changed again in Shopify since. Undo would replace them with the version from before the sync. Copy the Shopify change into GitHub first, or confirm that they may be replaced.`,
+            { details: { files: changes.slice(0, 50) } },
+          );
+        }
+      }
+    }
     const claimed = await claimRestore(db, shop.id, id);
     if (!claimed) throw new ApiError(409, 'CONFLICT', 'This backup is already being restored; refresh in a moment');
 
@@ -353,6 +399,8 @@ export const syncRoutes = new Hono<AppEnv>()
       await mergeRunOptions(db, shop.id, id, { restoring: null });
       throw err;
     }
+    // From here files may have been put back (see the Shopify-edit check above).
+    if (!startedAlready) await mergeRunOptions(db, shop.id, id, { restoreStarted: true });
     if (result.failed.length > 0) {
       // The step is repeated from the same file on the next try.
       await mergeRunOptions(db, shop.id, id, { restoring: null, restoreFailed: result.failed.slice(0, 50) });
@@ -388,6 +436,12 @@ export const syncRoutes = new Hono<AppEnv>()
       restoredFiles: count,
       restoredBy: userId,
     });
+    // The restored files are Theme Sync's own work, not edits made in Shopify.
+    const restoredPaths = (await listSyncOperations(db, shop.id, id)).filter((op) => op.status === 'succeeded').map((op) => op.path);
+    await recordTouchedFiles(
+      { db, admin, logger: c.get('logger') },
+      { shopId: shop.id, themeId: run.themeId, paths: restoredPaths, syncId: id },
+    );
     // A completed sync had moved the theme to its commit: move it back to the commit before it.
     if (run.status === 'succeeded' && run.branch) {
       const baseSha = typeof options.baseSha === 'string' ? options.baseSha : null;

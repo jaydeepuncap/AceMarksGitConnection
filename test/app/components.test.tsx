@@ -21,8 +21,8 @@ vi.mock('../../app/lib/api-client', async (importOriginal) => {
         update: vi.fn(),
       },
       themes: { list: vi.fn().mockResolvedValue([]) },
-      mappings: { list: vi.fn().mockResolvedValue({ items: [] }) },
-      sync: { history: vi.fn(), get: vi.fn(), retry: vi.fn() },
+      mappings: { list: vi.fn().mockResolvedValue({ items: [] }), shopifyEdits: vi.fn().mockResolvedValue({ status: 'checked', files: [], total: 0, notChecked: 0, watchingSince: null }) },
+      sync: { history: vi.fn(), get: vi.fn(), retry: vi.fn(), restore: vi.fn() },
     },
   };
 });
@@ -94,56 +94,58 @@ describe('loading and error states', () => {
   });
 });
 
+const DETAIL = {
+  id: 'a237643b-25d7-43af-a214-5266c0a5226d',
+  repository: 'acme/theme',
+  branch: 'UI-chages',
+  commitSha: 'd818759' + '0'.repeat(33),
+  commitMessage: 'Fix the upload issue',
+  themeId: 'gid://shopify/OnlineStoreTheme/190367367473',
+  themeName: 'Copy of Dawn',
+  themeRole: 'UNPUBLISHED',
+  strategy: 'selected_commits',
+  status: 'succeeded',
+  filesChanged: 1,
+  filesSucceeded: 1,
+  filesFailed: 0,
+  filesSkipped: 0,
+  filesIgnored: 0,
+  errorDetails: null,
+  attempt: 1,
+  initiatedAt: '2026-11-19T10:59:03Z',
+  startedAt: '2026-11-19T10:59:03Z',
+  completedAt: '2026-11-19T10:59:06Z',
+  canRetry: false,
+  baseSha: '5e41c63' + '0'.repeat(33),
+  commitsIncluded: [
+    { sha: '2b69c0d' + '0'.repeat(33), shortSha: '2b69c0d', message: 'Add the slide show section' },
+    { sha: 'd818759' + '0'.repeat(33), shortSha: 'd818759', message: 'Fix the upload issue' },
+  ],
+  backedUp: 1,
+  allowDeletes: false,
+  canRestore: false,
+  restoredAt: null,
+  restoredFiles: 0,
+  operations: [
+    {
+      id: 'op1',
+      path: 'sections/review-slide-show.liquid',
+      action: 'upsert',
+      status: 'succeeded',
+      changeType: 'modified',
+      previousPath: null,
+      skipReason: null,
+      sourceCommitSha: 'd818759' + '0'.repeat(33),
+      attempts: 1,
+      lastAttemptAt: null,
+      failure: null,
+    },
+  ],
+};
+
 describe('pages', () => {
   it('Sync details shows the result, counts, included commits and files', async () => {
-    (api.sync.get as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
-      id: 'a237643b-25d7-43af-a214-5266c0a5226d',
-      repository: 'acme/theme',
-      branch: 'UI-chages',
-      commitSha: 'd818759' + '0'.repeat(33),
-      commitMessage: 'Fix the upload issue',
-      themeId: 'gid://shopify/OnlineStoreTheme/190367367473',
-      themeName: 'Copy of Dawn',
-      themeRole: 'UNPUBLISHED',
-      strategy: 'selected_commits',
-      status: 'succeeded',
-      filesChanged: 1,
-      filesSucceeded: 1,
-      filesFailed: 0,
-      filesSkipped: 0,
-      filesIgnored: 0,
-      errorDetails: null,
-      attempt: 1,
-      initiatedAt: '2026-11-19T10:59:03Z',
-      startedAt: '2026-11-19T10:59:03Z',
-      completedAt: '2026-11-19T10:59:06Z',
-      canRetry: false,
-      baseSha: '5e41c63' + '0'.repeat(33),
-      commitsIncluded: [
-        { sha: '2b69c0d' + '0'.repeat(33), shortSha: '2b69c0d', message: 'Add the slide show section' },
-        { sha: 'd818759' + '0'.repeat(33), shortSha: 'd818759', message: 'Fix the upload issue' },
-      ],
-      backedUp: 1,
-      allowDeletes: false,
-      canRestore: false,
-      restoredAt: null,
-      restoredFiles: 0,
-      operations: [
-        {
-          id: 'op1',
-          path: 'sections/review-slide-show.liquid',
-          action: 'upsert',
-          status: 'succeeded',
-          changeType: 'modified',
-          previousPath: null,
-          skipReason: null,
-          sourceCommitSha: 'd818759' + '0'.repeat(33),
-          attempts: 1,
-          lastAttemptAt: null,
-          failure: null,
-        },
-      ],
-    });
+    (api.sync.get as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(DETAIL);
     const { container } = wrap(<SyncHistory />, '/sync-history?id=a237643b-25d7-43af-a214-5266c0a5226d');
     expect(await screen.findByText('Update complete', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText('Copy of Dawn is now on d818759 · Fix the upload issue.')).toBeInTheDocument();
@@ -159,6 +161,27 @@ describe('pages', () => {
     expect(await screen.findByText('Job ID')).toBeInTheDocument();
     expect(container.querySelector('s-button[href="shopify://admin/themes/190367367473/editor"]')).not.toBeNull();
   });
+
+  it('Undo shows files changed in Shopify after the sync and offers "Undo anyway"', async () => {
+    const syncGet = api.sync.get as unknown as ReturnType<typeof vi.fn>;
+    const base = DETAIL;
+    syncGet.mockResolvedValue({ ...base, canRestore: true });
+    const restore = api.sync.restore as unknown as ReturnType<typeof vi.fn>;
+    restore.mockRejectedValueOnce(
+      new ApiClientError(422, 'DIRECT_EDITS_FOUND', '1 file(s) were changed again in Shopify since.', {
+        files: [{ path: 'sections/review-slide-show.liquid', kind: 'edited', updatedAt: '2026-11-20T09:00:00Z' }],
+      }),
+    );
+    restore.mockResolvedValueOnce({ ...base, status: 'succeeded', canRestore: false, restoredAt: '2026-11-21T09:00:00Z' });
+    const { container } = wrap(<SyncHistory />, '/sync-history?id=a237643b-25d7-43af-a214-5266c0a5226d');
+    fireEvent.click(await screen.findByText('Undo this sync', {}, { timeout: 5000 }));
+    const confirm = [...container.querySelectorAll('s-button[slot="primary-action"]')].find((b) => b.textContent === 'Undo sync')!;
+    fireEvent.click(confirm);
+    await waitFor(() => expect(container.querySelector('s-banner[heading="Files were changed in Shopify after this sync"]')).not.toBeNull());
+    expect(screen.getByText(/sections\/review-slide-show\.liquid was edited/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Undo anyway'));
+    await waitFor(() => expect(restore).toHaveBeenLastCalledWith('a237643b-25d7-43af-a214-5266c0a5226d', { acceptDirectEdits: true }));
+  }, 15000);
 
   it('Sync history shows a message instead of an empty table', async () => {
     mocked.sync.history.mockResolvedValueOnce({ items: [], page: 1, perPage: 20, hasNextPage: false });
@@ -279,5 +302,99 @@ describe('Review before a full sync', () => {
     ack.checked = true;
     fireEvent(ack, new Event('change', { bubbles: true }));
     await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+  });
+
+  it('says which files could not be checked for Shopify edits and asks before replacing them', async () => {
+    const { ConfirmSyncModal } = await import('../../app/components/ConfirmSyncModal');
+    const preview = {
+      syncId: 's2',
+      expiresAt: '2026-12-03T12:00:00Z',
+      base: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', message: 'Previous update' },
+      commitsIncluded: [],
+      conflicts: [],
+      repository: 'acme/theme',
+      branch: 'main',
+      commit: { sha: 'a'.repeat(40), message: 'Homepage heading' },
+      theme: { id: 'gid://shopify/OnlineStoreTheme/1', numericId: '1', name: 'Copy of Dawn', role: 'UNPUBLISHED', isLive: false, writable: true },
+      strategy: 'full_snapshot',
+      requiresLiveConfirmation: false,
+      summary: { creates: 0, updates: 40, deletes: 0, skipped: 0, ignored: 0, total: 40 },
+      warnings: [],
+      checks: {
+        code: { status: 'passed', filesChecked: 3, filesDeferred: 0, issues: [] },
+        directEdits: {
+          status: 'warning',
+          files: [],
+          note: '2 file(s) could not be checked for edits made in Shopify, so they may hold such edits.',
+          notChecked: { count: 2, paths: ['sections/footer.liquid', 'templates/index.json'] },
+        },
+      },
+      operations: [],
+    };
+    const { container } = wrap(
+      <ConfirmSyncModal open preview={preview as never} submitting={false} error={null} onClose={() => undefined} onConfirm={() => undefined} />,
+    );
+    expect(container.querySelector('s-banner[heading="Some files could not be checked for edits made in Shopify"]')).not.toBeNull();
+    expect(container.textContent).toContain('sections/footer.liquid, templates/index.json');
+    expect(container.textContent).not.toContain('no direct edits in Shopify');
+    const confirm = container.querySelector('s-button[slot="primary-action"]')!;
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    const replace = [...container.querySelectorAll('s-checkbox')].find(
+      (c) => c.getAttribute('label') === 'Replace these files with the repository version',
+    ) as HTMLElement & { checked?: boolean };
+    replace.checked = true;
+    fireEvent(replace, new Event('change', { bubbles: true }));
+    await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+  });
+
+  it('asks before applying a commit again that was undone', async () => {
+    const { ConfirmSyncModal } = await import('../../app/components/ConfirmSyncModal');
+    const onConfirm = vi.fn();
+    const preview = {
+      syncId: 's3',
+      expiresAt: '2026-12-03T12:00:00Z',
+      base: { sha: 'b'.repeat(40), shortSha: 'bbbbbbb', message: 'Previous update' },
+      commitsIncluded: [{ sha: 'c'.repeat(40), shortSha: 'ccccccc', message: 'New cart drawer' }],
+      conflicts: [],
+      repository: 'acme/theme',
+      branch: 'main',
+      commit: { sha: 'c'.repeat(40), message: 'New cart drawer' },
+      theme: { id: 'gid://shopify/OnlineStoreTheme/1', numericId: '1', name: 'Copy of Dawn', role: 'UNPUBLISHED', isLive: false, writable: true },
+      strategy: 'since_last_sync',
+      requiresLiveConfirmation: false,
+      summary: { creates: 0, updates: 2, deletes: 0, skipped: 0, ignored: 0, total: 2 },
+      warnings: [],
+      checks: {
+        code: { status: 'passed', filesChecked: 2, filesDeferred: 0, issues: [] },
+        directEdits: { status: 'passed', files: [], note: null, notChecked: { count: 0, paths: [] } },
+        undoneCommits: [{ sha: 'c'.repeat(40), shortSha: 'ccccccc', message: 'New cart drawer', undoneAt: '2026-12-02T10:00:00Z' }],
+      },
+      operations: [],
+    };
+    const { container } = wrap(
+      <ConfirmSyncModal open preview={preview as never} submitting={false} error={null} onClose={() => undefined} onConfirm={onConfirm} />,
+    );
+    expect(container.querySelector('s-banner[heading="This applies changes that were undone"]')).not.toBeNull();
+    expect(container.textContent).toContain('ccccccc New cart drawer — undone on');
+    const confirm = container.querySelector('s-button[slot="primary-action"]')! as HTMLElement;
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    const ack = [...container.querySelectorAll('s-checkbox')].find(
+      (c) => c.getAttribute('label') === 'I know this was undone and want to apply it again',
+    ) as HTMLElement & { checked?: boolean };
+    ack.checked = true;
+    fireEvent(ack, new Event('change', { bubbles: true }));
+    await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ reapplyUndone: true });
+  });
+});
+
+describe('directEditText', () => {
+  it('says how a file was changed in Shopify', async () => {
+    const { directEditText } = await import('../../app/components/ConfirmSyncModal');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: null, kind: 'deleted' })).toBe('was deleted in Shopify');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: null, kind: 'added' })).toBe('was added in Shopify');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: null })).toBe('was changed in Shopify');
+    expect(directEditText({ path: 'snippets/a.liquid', updatedAt: '2026-12-03T10:00:00Z', kind: 'edited' })).toMatch(/^was edited on /);
   });
 });

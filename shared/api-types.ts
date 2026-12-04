@@ -26,6 +26,9 @@ export type ApiErrorCode =
   | 'SHOPIFY_ERROR'
   | 'THEME_WRITE_NOT_PERMITTED'
   | 'THEME_NOT_WRITABLE'
+  | 'PATROL_PREVIEW_THEME'
+  | 'UNDONE_COMMITS_INCLUDED'
+  | 'BACKUP_INCOMPLETE'
   | 'PREVIEW_EXPIRED'
   | 'LIVE_THEME_CONFIRMATION_REQUIRED'
   | 'CODE_ERRORS'
@@ -223,6 +226,8 @@ export type CommitSyncStatus = 'new' | 'last_synced' | 'added';
 
 export interface CommitListItem extends CommitSummary {
   syncStatus: CommitSyncStatus | null;
+  /** When a sync of this commit to the theme was undone (and no later sync applied it); else null. */
+  undoneAt?: string | null;
 }
 
 export interface CommitsResponse extends Paginated<CommitListItem> {
@@ -356,12 +361,42 @@ export interface CodeIssue {
 export interface DirectEdit {
   path: string;
   updatedAt: string | null;
+  /**
+   * How the file was changed in Shopify since Theme Sync last touched it: edited, added (not in the
+   * app's record) or deleted. Absent when found by comparing with GitHub (always an edit).
+   */
+  kind?: 'edited' | 'added' | 'deleted';
 }
 
 /** Step 3 — automatic checks, run before anything changes. */
 export interface SyncChecks {
   code: { status: 'passed' | 'failed'; filesChecked: number; filesDeferred: number; issues: CodeIssue[] };
-  directEdits: { status: 'passed' | 'warning' | 'skipped'; files: DirectEdit[]; note: string | null };
+  directEdits: {
+    status: 'passed' | 'warning' | 'skipped';
+    files: DirectEdit[];
+    note: string | null;
+    /**
+     * Files the sync replaces or removes that could not be compared with their last synced version
+     * (sync too large for one check, or Shopify gave no checksum). They may hold edits made in Shopify,
+     * so the status is "warning" and replacing them needs the same explicit OK as a direct edit.
+     * Absent on reviews prepared before this field existed.
+     */
+    notChecked?: { count: number; paths: string[] };
+  };
+  /**
+   * Commits this sync would apply again although an earlier sync of them to this theme was undone
+   * (and no later sync applied them). Confirming needs `reapplyUndone: true`. For a full sync: every
+   * undone commit of the branch, as a full sync applies the branch as a whole. Absent on older reviews.
+   */
+  undoneCommits?: UndoneCommit[];
+}
+
+export interface UndoneCommit {
+  sha: string;
+  shortSha: string;
+  message: string;
+  /** When the sync that applied it was undone. */
+  undoneAt: string;
 }
 
 export interface IncludedCommit {
@@ -400,11 +435,15 @@ export interface ConfirmSyncRequest {
   confirmThemeName?: string;
   /** Replace files that were edited directly in Shopify since the last sync. */
   acceptDirectEdits?: boolean;
+  /** Apply commits again whose earlier sync was undone (see SyncChecks.undoneCommits). */
+  reapplyUndone?: boolean;
 }
 
 export interface RetrySyncRequest {
   confirmLiveTheme?: boolean;
   confirmThemeName?: string;
+  /** Undo only: put back files that were changed in Shopify after the sync too. */
+  acceptDirectEdits?: boolean;
 }
 
 export interface SyncRun {
@@ -456,7 +495,8 @@ export interface SyncRun {
  *   changed   — the repository no longer matches the plan; run the full update again
  *   other     — anything else (see `detail`)
  */
-export type FailureKind = 'temporary' | 'code' | 'changed' | 'other';
+/** edited_in_shopify: the file was changed in Shopify after the review and was left alone (start a new review). */
+export type FailureKind = 'temporary' | 'code' | 'changed' | 'edited_in_shopify' | 'other';
 export interface FailureInfo {
   kind: FailureKind;
   reason: string;
@@ -525,6 +565,26 @@ export interface ThemeMapping {
 
 export interface ThemeMappingsResponse {
   items: ThemeMapping[];
+}
+
+/**
+ * GET /api/mappings/:id/shopify-edits: files of the mapped theme changed in Shopify (theme code
+ * editor, theme editor, another app) since Theme Sync last wrote them. Files matching Settings →
+ * Ignore are left out: syncs never replace them.
+ */
+export interface ShopifyEditsResponse {
+  /**
+   * `checked`: compared with the app's record. `started`: the theme had no record yet, so one was
+   * started now (only files changed after the last sync can show). `sync_running`: try again later.
+   */
+  status: 'checked' | 'started' | 'sync_running';
+  /** First files, sorted by path (at most 200); `total` counts all. */
+  files: DirectEdit[];
+  total: number;
+  /** Files Shopify gave no checksum for. */
+  notChecked: number;
+  /** When the app started watching this theme for edits; earlier edits cannot be known. */
+  watchingSince: string | null;
 }
 
 export interface CreateThemeMappingRequest {

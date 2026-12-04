@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { FieldEvent, SyncPlanOperation, SyncPreview } from '../lib/types';
+import type { DirectEdit, FieldEvent, SyncPlanOperation, SyncPreview } from '../lib/types';
 import { syncTypeLabel, type Tone } from '../lib/format';
 import {
   Badge,
@@ -27,6 +27,7 @@ interface Props {
     confirmLiveTheme?: boolean;
     confirmThemeName?: string;
     acceptDirectEdits?: boolean;
+    reapplyUndone?: boolean;
   }) => void;
 }
 
@@ -56,6 +57,14 @@ function actionBadge(op: SyncPlanOperation): { label: string; tone: Tone } {
 
 const MODAL_ID = 'confirm-sync-modal';
 
+/** "was edited on 3 Dec 2026, 10:00" / "was added in Shopify" / "was deleted in Shopify". */
+export function directEditText(edit: DirectEdit): string {
+  const when = edit.updatedAt ? ` on ${new Date(edit.updatedAt).toLocaleString()}` : '';
+  if (edit.kind === 'deleted') return 'was deleted in Shopify';
+  if (edit.kind === 'added') return `was added in Shopify${when}`;
+  return edit.updatedAt ? `was edited${when}` : 'was changed in Shopify';
+}
+
 /**
  * Modal showing the previewed plan. Nothing is written until the user
  * confirms. For the live theme the user must tick a checkbox AND type the
@@ -67,6 +76,7 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
   const [showSkipped, setShowSkipped] = useState(false);
   const [acceptEdits, setAcceptEdits] = useState(false);
   const [replaceAck, setReplaceAck] = useState(false);
+  const [reapplyAck, setReapplyAck] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -74,6 +84,7 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
       setTypedName('');
       setAcceptEdits(false);
       setReplaceAck(false);
+      setReapplyAck(false);
     }
   }, [open]);
 
@@ -88,6 +99,13 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
   const liveConfirmed = !live || (ack && typedName === preview?.theme.name);
   const codeBlocked = preview?.checks.code.status === 'failed';
   const editsWarning = preview?.checks.directEdits.status === 'warning';
+  // Commits whose earlier sync was undone (e.g. a change that broke something): applied again only on purpose.
+  const undone = preview?.checks.undoneCommits ?? [];
+  // Files the review could not compare: never reported as "no direct edits".
+  const notChecked = preview?.checks.directEdits.notChecked?.count ?? 0;
+  const notCheckedPaths = preview?.checks.directEdits.notChecked?.paths ?? [];
+  const notCheckedList =
+    notCheckedPaths.slice(0, 10).join(', ') + (notChecked > 10 ? ` and ${notChecked - 10} more` : '');
   // Nothing to write (e.g. only ignored files changed): confirming just records the commit as the theme's
   // commit, so it stops showing as waiting. Not for re-applying an older commit, which would move it back.
   const markOnly = !!preview && writes === 0 && preview.strategy !== 'commit_changes';
@@ -102,6 +120,7 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
     !codeBlocked &&
     (!editsWarning || acceptEdits) &&
     (!replacesUnsynced || replaceAck) &&
+    (undone.length === 0 || reapplyAck) &&
     !submitting;
 
   return (
@@ -164,13 +183,40 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
               ))}
             </Banner>
           ) : null}
-          {editsWarning && (
-            <Banner tone="warning" heading="Files were edited directly in Shopify">
-              {preview.checks.directEdits.files.map((f) => (
-                <Paragraph key={f.path}>
-                  {`${f.path}${f.updatedAt ? ` was edited on ${new Date(f.updatedAt).toLocaleString()}` : ' was changed in Shopify'}.`}
-                </Paragraph>
+          {undone.length > 0 && (
+            <Banner tone="warning" heading="This applies changes that were undone">
+              {undone.map((u) => (
+                <Paragraph key={u.sha}>{`${u.shortSha} ${u.message} — undone on ${new Date(u.undoneAt).toLocaleString()}.`}</Paragraph>
               ))}
+              <Paragraph>
+                {preview.strategy === 'full_snapshot'
+                  ? 'A full sync applies the whole branch, so these changes come back unless they were removed from GitHub. If they were undone because they caused a problem, cancel and ask your developer to revert them in GitHub first.'
+                  : 'If they were undone because they caused a problem, cancel and ask your developer to revert them in GitHub first.'}
+              </Paragraph>
+              <Checkbox
+                label="I know this was undone and want to apply it again"
+                checked={reapplyAck}
+                onChange={(event: FieldEvent) => setReapplyAck(event.currentTarget.checked)}
+              />
+            </Banner>
+          )}
+          {editsWarning && (
+            <Banner
+              tone="warning"
+              heading={
+                preview.checks.directEdits.files.length > 0
+                  ? 'Files were edited directly in Shopify'
+                  : 'Some files could not be checked for edits made in Shopify'
+              }
+            >
+              {preview.checks.directEdits.files.map((f) => (
+                <Paragraph key={f.path}>{`${f.path} ${directEditText(f)}.`}</Paragraph>
+              ))}
+              {notChecked > 0 && (
+                <Paragraph>
+                  {`${notChecked} file(s) could not be compared with their last synced version, so edits made in Shopify (for example an accessibility fix) may be replaced: ${notCheckedList}.`}
+                </Paragraph>
+              )}
               <Checkbox
                 label="Replace these files with the repository version"
                 checked={acceptEdits}
@@ -317,6 +363,7 @@ export function ConfirmSyncModal({ open, preview, submitting, error, onClose, on
           onConfirm({
             ...(live ? { confirmLiveTheme: true, confirmThemeName: typedName } : {}),
             ...(editsWarning ? { acceptDirectEdits: acceptEdits } : {}),
+            ...(undone.length > 0 ? { reapplyUndone: reapplyAck } : {}),
           })
         }
       >

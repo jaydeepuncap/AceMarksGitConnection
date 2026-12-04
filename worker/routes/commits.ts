@@ -12,7 +12,7 @@ import type { CommitDetail, CommitFile, CommitFilesResponse, CommitListItem, Com
 import type { AppEnv } from '../env';
 import { cached, cacheKeys } from '../lib/cache';
 import { adminClient, githubClient, resolveRepository } from '../lib/clients';
-import { getDb, getSettings, syncedCommits, toLastSynced } from '../lib/database';
+import { getDb, getSettings, syncedCommits, toLastSynced, undoneCommits } from '../lib/database';
 import { GITHUB_MAX_COMMIT_FILES } from '../lib/github-client';
 import { ok } from '../lib/response';
 import {
@@ -78,6 +78,7 @@ export const commitsRoutes = new Hono<AppEnv>()
       if (walk.found) lastIndex = walk.count;
     }
     const synced = await syncedCommits(db, shop.id, query.themeId, branch, items.map((i) => i.sha));
+    const undone = await undoneCommits(db, shop.id, query.themeId, branch);
     const offset = (query.page - 1) * query.perPage;
     // The commit the theme is on is matched by SHA when it is on this page, so the label can never
     // land on another commit; the count from GitHub only places pages that do not contain it.
@@ -92,6 +93,7 @@ export const commitsRoutes = new Hono<AppEnv>()
       } else {
         item.syncStatus = synced.has(item.sha) ? 'added' : last ? 'new' : null;
       }
+      item.undoneAt = undone.get(item.sha.toLowerCase())?.undoneAt ?? null;
     });
     return ok<CommitsResponse>(c, response);
   })

@@ -36,7 +36,10 @@ const NOTICES: Partial<Record<string, { tone: 'info' | 'warning'; heading: strin
   RATE_LIMITED: { tone: 'warning', heading: 'Please wait a moment' },
   GITHUB_RATE_LIMITED: { tone: 'warning', heading: 'GitHub is busy' },
   SUBREQUEST_LIMIT: { tone: 'warning', heading: 'Too many requests at once' },
-  DIRECT_EDITS_FOUND: { tone: 'warning', heading: 'Files were edited directly in Shopify' },
+  DIRECT_EDITS_FOUND: { tone: 'warning', heading: 'Files may have been edited directly in Shopify' },
+  PATROL_PREVIEW_THEME: { tone: 'warning', heading: 'This is a Patrol preview theme' },
+  UNDONE_COMMITS_INCLUDED: { tone: 'warning', heading: 'This applies changes that were undone' },
+  BACKUP_INCOMPLETE: { tone: 'warning', heading: 'Undo was not started: part of the backup is missing' },
 };
 
 interface Props {

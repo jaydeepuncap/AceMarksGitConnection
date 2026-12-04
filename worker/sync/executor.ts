@@ -26,6 +26,7 @@ import {
   getDb,
   getSyncRun,
   listPendingOperations,
+  listSyncOperations,
   transitionSyncRun,
   updateOperations,
   type Database,
@@ -43,17 +44,21 @@ import {
   getThemeFileBodies,
   getThemeFilesMetadata,
   type ThemeFileBody,
+  type ThemeFileInfo,
 } from '../lib/shopify-graphql';
 import { THEME_SYNC_MARKER_PATH } from '../../shared/theme-paths';
 import { checkThemeFile } from './code-check';
+import { acceptedInReview, changedAfterReview, getFingerprints, recordTouchedFiles } from './fingerprints';
 import { buildThemeSyncMarker, fetchThemeSyncMarker, type ThemeSyncMarker } from './theme-state';
 import { splitRepository } from '../lib/validators';
 import { IGNORED_REASON, MAX_FILE_BYTES, md5Matches } from './planner';
-import { isIgnored } from '../../shared/theme-paths';
+import { isIgnored, isPatrolPreviewTheme, PATROL_PREVIEW_MESSAGE } from '../../shared/theme-paths';
 import type { SyncHistoryRow, SyncOperationRow } from '../../drizzle/schema';
 import { filesPerStep, subrequestBudget } from '../lib/limits';
 
 const MAX_OPERATION_ATTEMPTS = 3;
+/** Skip reason of files that already had the commit's content (Theme Sync confirmed them). */
+export const IDENTICAL_REASON = 'Already identical in the theme';
 const MAX_UPSERT_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 export interface ChunkResult {
@@ -132,7 +137,11 @@ async function fetchVerifiedContent(
   return bytes;
 }
 
-export const BACKUP_TTL_SECONDS = 30 * 24 * 60 * 60;
+/**
+ * Backups live one day longer than Undo is offered (BACKUP_DAYS = 30), so a backup cannot expire
+ * while an Undo started on day 30 is still running.
+ */
+export const BACKUP_TTL_SECONDS = 31 * 24 * 60 * 60;
 export const backupKey = (shopId: string, syncId: string, path: string) => `backup:${shopId}:${syncId}:${path}`;
 
 /**
@@ -184,6 +193,33 @@ async function backupFiles(
   await addBackedUp(ctx.db, ctx.shopId, run.id, missing.length);
 }
 
+/** Last-moment check: the fingerprint record and the files the review approved for replacing. */
+interface ReviewGuard {
+  record: Record<string, string>;
+  accepted: Set<string>;
+}
+
+const CHANGED_AFTER_REVIEW =
+  'CHANGED_IN_SHOPIFY: This file was changed in Shopify after the review, so it was not replaced. Start a new review to see the change.';
+
+/** Operations whose file was changed in Shopify after the review: marked failed and left alone. */
+async function holdChangedFiles(
+  db: Database,
+  shopId: string,
+  guard: ReviewGuard | null,
+  ops: SyncOperationRow[],
+  current: Map<string, ThemeFileInfo>,
+  logger: Logger,
+): Promise<SyncOperationRow[]> {
+  if (!guard) return [];
+  const held = ops.filter((op) => changedAfterReview(guard.record, guard.accepted, op.path, current.get(op.path)));
+  if (held.length > 0) {
+    logger.warn('sync.changed_after_review', { files: held.map((op) => op.path) });
+    await updateOperations(db, shopId, held.map((op) => op.id), { status: 'failed', error: CHANGED_AFTER_REVIEW, incrementAttempts: true });
+  }
+  return held;
+}
+
 async function processUpserts(
   ctx: {
     db: Database;
@@ -194,6 +230,7 @@ async function processUpserts(
     logger: Logger;
     kv: KVNamespace;
     fetchImpl?: typeof fetch;
+    guard: ReviewGuard | null;
   },
   run: { id: string; repository: string; commitSha: string; themeId: string },
   ops: SyncOperationRow[],
@@ -244,11 +281,18 @@ async function processUpserts(
       if (identical.length > 0) {
         await updateOperations(db, shopId, identical.map((b) => b.op.id), {
           status: 'skipped',
-          skipReason: 'Already identical in the theme',
+          skipReason: IDENTICAL_REASON,
           error: null,
           incrementAttempts: true,
         });
         batch = batch.filter((b) => !identical.includes(b));
+        batchOps = batch.map((b) => b.op);
+        if (batch.length === 0) continue;
+      }
+      // Never replace a file changed in Shopify after the review (unless the review approved it).
+      const held = await holdChangedFiles(db, shopId, ctx.guard, batchOps, current, logger);
+      if (held.length > 0) {
+        batch = batch.filter((b) => !held.includes(b.op));
         batchOps = batch.map((b) => b.op);
         if (batch.length === 0) continue;
       }
@@ -300,13 +344,28 @@ async function processUpserts(
 }
 
 async function processDeletes(
-  ctx: { db: Database; shopId: string; admin: ShopifyGraphqlClient; logger: Logger; kv: KVNamespace; fetchImpl?: typeof fetch },
+  ctx: {
+    db: Database;
+    shopId: string;
+    admin: ShopifyGraphqlClient;
+    logger: Logger;
+    kv: KVNamespace;
+    fetchImpl?: typeof fetch;
+    guard: ReviewGuard | null;
+  },
   run: { id: string; themeId: string },
-  ops: SyncOperationRow[],
+  allOps: SyncOperationRow[],
 ): Promise<void> {
   const { db, shopId, admin, logger } = ctx;
   const themeId = run.themeId;
+  let ops = allOps;
   try {
+    if (ctx.guard) {
+      const current = await getThemeFilesMetadata(admin, themeId, ops.map((o) => o.path));
+      const held = await holdChangedFiles(db, shopId, ctx.guard, ops, current, logger);
+      ops = ops.filter((op) => !held.includes(op));
+      if (ops.length === 0) return;
+    }
     await backupFiles(ctx, run, ops.map((o) => o.path));
     const result = await deleteThemeFiles(admin, themeId, ops.map((o) => o.path));
     const byName = new Map(ops.map((o) => [o.path, o]));
@@ -464,6 +523,8 @@ export async function processSyncChunk(
     const theme = await getTheme(admin, run.themeId);
     if (!theme) throw new ApiError(404, 'NOT_FOUND', 'The target theme no longer exists');
     if (!theme.writable) throw new ApiError(409, 'THEME_NOT_WRITABLE', `The theme is ${theme.role} and cannot be modified`);
+    // E.g. a theme renamed "Patrol Preview" after the review.
+    if (isPatrolPreviewTheme(theme.name)) throw new ApiError(409, 'PATROL_PREVIEW_THEME', `${theme.name} ${PATROL_PREVIEW_MESSAGE}`);
     const confirmedLive = (run.options as { confirmedLive?: boolean } | null)?.confirmedLive === true;
     if (theme.isLive && !confirmedLive) {
       throw new ApiError(
@@ -482,6 +543,8 @@ export async function processSyncChunk(
     return { done: true };
   }
 
+  // Last-moment check against the fingerprint record (themes without one rely on the review's checks).
+  const fingerprints = await getFingerprints(db, shopId, run.themeId);
   const ctx = {
     db,
     shopId,
@@ -491,6 +554,7 @@ export async function processSyncChunk(
     logger,
     kv: env.KV,
     fetchImpl: options.fetchImpl,
+    guard: fingerprints ? { record: fingerprints.files, accepted: acceptedInReview(run.options) } : null,
   };
   const ignorePatterns = (await getSettings(db, shopId)).syncPreferences.ignorePatterns;
   // Cloudflare limits the requests of one invocation: write at most this many files now and let the
@@ -534,11 +598,29 @@ export async function processSyncChunk(
     // Permission / auth problems apply to every remaining file: stop the run.
     await failRun(db, shopId, syncId, err instanceof ApiError ? err.code : 'INTERNAL_ERROR', errorMessage(err));
     logger.error('sync.run_failed', { error: errorMessage(err) });
+    // Files written before the failure are Theme Sync's own version, not edits made in Shopify.
+    await recordRunFingerprints(db, admin, run, logger);
     return { done: true };
   }
 
   const status = await finalizeIfComplete(db, shopId, syncId);
   if (status) logger.info('sync.completed', { status });
   if (status === 'succeeded') await recordLastSynced(db, admin, run, logger);
+  if (status) await recordRunFingerprints(db, admin, run, logger);
   return { done: status !== null };
+}
+
+/**
+ * After a run ends (any result): the fingerprint record takes Shopify's checksum of every file this
+ * run wrote, deleted or found identical, so they do not show as edited in Shopify. Never fails the run.
+ */
+async function recordRunFingerprints(db: Database, admin: ShopifyGraphqlClient, run: SyncHistoryRow, logger: Logger): Promise<void> {
+  try {
+    const ops = await listSyncOperations(db, run.shopId, run.id);
+    const paths = ops.filter((op) => op.status === 'succeeded' || op.skipReason === IDENTICAL_REASON).map((op) => op.path);
+    if (paths.length === 0) return;
+    await recordTouchedFiles({ db, admin, logger }, { shopId: run.shopId, themeId: run.themeId, paths, syncId: run.id });
+  } catch (err) {
+    logger.warn('sync.fingerprints_failed', { error: errorMessage(err) });
+  }
 }
